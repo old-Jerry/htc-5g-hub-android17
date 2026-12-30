@@ -72,7 +72,7 @@ REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/andro
 OWNED = {"android.hardware." + s for s in (
     "audio", "audio.effect", "camera.provider", "cas", "configstore", "light",
     "media.omx", "memtrack", "gnss", "radio", "radio.config",
-    "tetheroffload.config", "tetheroffload.control", "vibrator",
+    "tetheroffload.config", "tetheroffload.control", "usb", "vibrator",
     "wifi.hostapd", "wifi.supplicant")} | {
     "vendor.qti.hardware.wifi.hostapd", "vendor.qti.hardware.wifi.supplicant"}
 
