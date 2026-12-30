@@ -85,7 +85,7 @@ def generate(root, paths, packed):
         p = Path(rel)
         # 旧版策略、预优化包及整机配置只保留作比对，不覆盖新构建产物。
         if rel in REPLACED or rel.startswith(("etc/permissions/android.hardware.camera.", "app/",
-                                              "overlay/", "etc/selinux/", "etc/vintf/")):
+                                              "overlay/", "etc/selinux/", "etc/vintf/", "rfs/")):
             continue
         if rel.startswith("bin/") and paths[rel] in ("toybox_vendor", "toolbox", "grep"):
             continue
