@@ -74,6 +74,7 @@ def data_payload(rel):
 def generate(root, paths, packed):
     bp = ["// 此文件由提取器生成，禁止手工修改。\n"]
     packages = []
+    copy_files = []
     if packed:
         (root / "unpack.py").write_text(
             'import gzip, pathlib, sys\n'
@@ -86,25 +87,48 @@ def generate(root, paths, packed):
                                               "overlay/", "etc/selinux/", "etc/vintf/")):
             continue
         name = "rtx_blob_" + hashlib.sha256(rel.encode()).hexdigest()[:20]
-        packages.append(name)
-        common = f'name: "{name}", vendor: true,'
         if paths[rel] is not None:
-            bp.append(f'install_symlink {{ {common} installed_location: "{rel}", '
-                      f'symlink_target: {json.dumps(paths[rel])}, }}')
+            packages.append(name)
+            bp.append(f'install_symlink {{ name: "{name}", soc_specific: true, '
+                      f'installed_location: "{rel}", symlink_target: {json.dumps(paths[rel])}, }}')
+            continue
+        if rel not in packed:
+            copy_files.append(f"    vendor/htc/rtx/proprietary/{rel}:$(TARGET_COPY_OUT_VENDOR)/{rel}")
             continue
         src = "proprietary/" + rel
-        if rel in packed:
-            bp.append(f'genrule {{ name: "{name}_raw", tools: ["rtx_unpack"], '
-                      f'srcs: ["{src}.gz"], out: ["{p.name}"], '
-                      'cmd: "$(location rtx_unpack) $(in) $(out)", }')
-            src = ":" + name + "_raw"
-        bp.append(f'prebuilt_any {{ {common} src: "{src}", filename: "{p.name}", '
-                  f'relative_install_path: "{p.parent}", }}')
+        bp.append(f'genrule {{ name: "{name}_raw", tools: ["rtx_unpack"], '
+                  f'srcs: ["{src}.gz"], out: ["{p.name}"], '
+                  'cmd: "$(location rtx_unpack) $(in) $(out)", }')
+        if rel.startswith("firmware/"):
+            sub = p.parent.relative_to("firmware").as_posix()
+            sub_prop = f' sub_dir: "{sub}",' if sub != "." else ""
+            packages.append(name)
+            bp.append(f'prebuilt_firmware {{ name: "{name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}",{sub_prop} }}')
+        elif rel.startswith("etc/"):
+            sub = p.parent.relative_to("etc").as_posix()
+            sub_prop = f' sub_dir: "{sub}",' if sub != "." else ""
+            packages.append(name)
+            bp.append(f'prebuilt_etc {{ name: "{name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}",{sub_prop} }}')
+        else:
+            fw_name = "rtx_blob_" + hashlib.sha256((rel + ":fw").encode()).hexdigest()[:20]
+            sub = "_rtx_payload/" + p.parent.as_posix()
+            packages.extend([fw_name, name])
+            bp.append(f'prebuilt_firmware {{ name: "{fw_name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}", sub_dir: "{sub}", }}')
+            bp.append(f'install_symlink {{ name: "{name}", soc_specific: true, '
+                      f'installed_location: "{rel}", symlink_target: "/vendor/firmware/{sub}/{p.name}", }}')
     (root / "Android.bp").write_text("\n".join(bp) + "\n")
-    (root / "rtx-vendor.mk").write_text("# 由提取器生成，安装原厂文件与链接。\n" +
-        "".join(f"PRODUCT_PACKAGES += {n}\n" for n in packages))
+    mk_lines = ["# 由提取器生成，安装原厂文件与链接。"]
+    mk_lines.extend(f"PRODUCT_PACKAGES += {n}" for n in packages)
+    if copy_files:
+        mk_lines.append("PRODUCT_COPY_FILES += \\")
+        mk_lines.append(" \\\n".join(copy_files))
+    (root / "rtx-vendor.mk").write_text("\n".join(mk_lines) + "\n")
     (root / "BoardConfigVendor.mk").write_text(
-        "# 保留未被设备树替代的原厂接口。\n" +
+        "# 保留未被设备树替代的原厂接口，允许直接复制已审计的原厂 64 位 ELF。\n"
+        "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true\n" +
         ("DEVICE_MANIFEST_FILE += vendor/htc/rtx/proprietary/etc/vintf/manifest.xml\n"
          if "etc/vintf/manifest.xml" in paths else ""))
 
