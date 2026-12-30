@@ -23,7 +23,7 @@ REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/andro
             "etc/init/manifest_sku.rc", "etc/fs_config_dirs", "etc/fs_config_files",
             "etc/passwd", "etc/group", "build.prop", "default.prop", "etc/fstab.htc_rtx", "etc/fstab.qcom",
             "etc/init/hw/init.htc_rtx.rc", "etc/seccomp_policy/mediacodec.policy",
-            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml",
+            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml", "etc/pnp.xml",
             "bin/toybox_vendor", "bin/toolbox", "bin/grep", "bin/awk", "bin/sh", "bin/logwrapper", "bin/dumpsys",
             "bin/hw/android.hardware.configstore@1.1-service", "bin/hw/android.hardware.light@2.0-service",
             "bin/hw/android.hardware.memtrack@1.0-service", "bin/hw/vendor.qti.hardware.vibrator@1.2-service",
@@ -88,7 +88,7 @@ def elf(path):
 
 
 def clean_rc(text, removed):
-    # 以完整逻辑行和服务段为单位处理，避免遗留续行、用户组或触发器。
+    # 以完整逻辑行和服务段为单位处理，避免遗留续行、用户组或触发器，并剔除 Android 17 init 已移除的私有指令。
     result = []
     skip = False
     for line in re.split(r"(?<!\\)\n", text.replace("\r\n", "\n")):
@@ -96,9 +96,25 @@ def clean_rc(text, removed):
         dead = DEAD.search(line) or any(p in line for p in removed)
         if header:
             skip = bool(dead)
-        if not skip and not dead:
-            result.append(line)
+        if skip or dead:
+            continue
+        if re.match(r"^\s*(?:cgroup\s+|restorecon_recursive_force\s+|load_system_props\b|chown\s+vte\s+)", line):
+            continue
+        line = re.sub(r"^(\s*(?:chown|chmod)\b.+?)\s+-p\s+\S+\s*$", r"\1", line)
+        line = re.sub(r"\bnet_bt_stack\b", "", line)
+        line = re.sub(r"\bgesture_motion\b", "system", line)
+        result.append(line)
     return "\n".join(result).rstrip() + "\n"
+
+
+def clean_xml(text):
+    # 将高通置于注释后的 <?xml ...?> 声明移回首行以满足 xmllint 规范。
+    m = re.search(r"^\s*(<\?xml[^?]*\?>)\s*$", text, re.M)
+    if m and m.start() > 0:
+        decl = m.group(1)
+        rest = (text[:m.start()] + text[m.end():]).lstrip("\r\n")
+        return decl + "\n" + rest
+    return text
 
 
 def clean_manifest(path):
@@ -255,8 +271,10 @@ def extract(src, root):
             clean_manifest(dest)
         elif rel == "etc/a2dp_audio_policy_configuration.xml":
             # 版本 7 的列表属性改用空格分隔，路由名中的逗号不动。
-            dest.write_text(re.sub(r'(?:samplingRates|channelMasks)="[^"]*"',
-                                   lambda m: m[0].replace(",", " "), p.read_text()))
+            dest.write_text(clean_xml(re.sub(r'(?:samplingRates|channelMasks)="[^"]*"',
+                                             lambda m: m[0].replace(",", " "), p.read_text())))
+        elif p.suffix == ".xml" and rel != "etc/pnp.xml":
+            dest.write_text(clean_xml(p.read_text()))
         elif rel == "build.prop":
             dest.write_text(re.sub(r"(?m)^(ro\.vendor\.product\.cpu\.abilist)(32)?=.*$",
                                    lambda m: m[1] + ("32=" if m[2] else "=arm64-v8a"), p.read_text()))
