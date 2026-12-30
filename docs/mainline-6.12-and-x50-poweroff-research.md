@@ -2,7 +2,7 @@
 
 ## 结论与验证范围
 
-**本地 HTCdev 发布包不足以从源码重建整套 vendor。** 原厂共有 32 个模块，其中 4 个可从内核树构建，2 个 WiGig 模块按要求停用，另外 26 个需要补齐源码。全模块模式要求最终有 30 个同次构建的模块。缺件时停止，不将原厂模块复制成新产物。原有冻结 ABI 的构建仍是默认路径。
+**全模块模式从源码重建 29 个原厂路径下的模块。** HTCdev 内核树提供 4 个，SM8150 CAF 提供 22 个音频模块、WLAN 和两个 RMNET 模块。另有两个 WiGig 模块按原方案停用，闭源 texfat 由内建的开源 exFAT 替代。默认冻结 ABI 构建和 abi-plus 不接入这套外部源码。
 
 **仅保留内部基带有明确的代码路径，LTE 可用性待测。** 板级复位、PCIe 枚举、QMI 服务发现、SIM 注册、数据链路、Android 框架连接是六个独立检查点。保持复位不代表已经测到 X50 供电轨为零。当前没有实机功耗、驻网或 Android 17 电话服务通过的结论。
 
@@ -15,7 +15,7 @@
 | `input/vendor.img` | `1f91a0825999429767851c62eaf564807fbd0a3ab9f5ec2c717e0a349a9dad70` |
 | `input/boot-template.img` | `131de8178ab04f4035d4fd1aaae640e1674bcbda76c1e8370261317a8657c15b` |
 
-检查了两个压缩包的 68,946 和 31,022 个路径，以及 vendor 内各 ELF 的 `.modinfo`、`__versions`、初始化脚本和模块索引。源码包 README 提到的通用 defconfig 与仓库不同。这里沿用仓库的 `vendor/sm8150-perf_defconfig` 和 0001–0010 补丁。
+检查了两个压缩包的 68,946 和 31,022 个路径，以及 vendor 内各 ELF 的 `.modinfo`、`__versions`、初始化脚本和模块索引。源码包 README 提到的通用 defconfig 与仓库不同。这里沿用仓库的 `vendor/sm8150-perf_defconfig` 和 0001–0011 补丁。
 
 ### 模块对照
 
@@ -23,10 +23,10 @@
 |---|---|---:|
 | `rdbg.ko`、`tspp.ko`、`mpq-adapter.ko`、`mpq-dmx-hw-plugin.ko` | `drivers/char/rdbg.c`、`drivers/media/platform/msm/broadcast/tspp.c`、`msm/dvb/{adapter,demux}/Makefile`。内部名将连字符换成下划线 | 4 |
 | `wil6210.ko`、`msm_11ad_proxy.ko` | `drivers/net/wireless/ath/wil6210/`、`drivers/platform/msm/msm_11ad/`。全模块模式禁用 | 2 |
-| `audio_*.ko` | 缺少配套音频 DLKM。通常 `audio_X.ko` 对应 `X_dlkm`，其中 `audio_machine_msmnile.ko` 对应 `machine_dlkm` | 22 |
-| `qca_cld3_wlan.ko` | 内部名 `wlan`。缺少匹配的 qcacld-3.0、qca-wifi-host-cmn、fw-api 和板级配置 | 1 |
-| `rmnet_perf.ko`、`rmnet_shs.ko` | 缺少数据扩展源码。树内 `drivers/net/ethernet/qualcomm/rmnet/` 只有基础驱动 | 2 |
-| `texfat.ko` | ELF 写明 Tuxera 商业许可，需要有权使用的匹配源码和构建规则 | 1 |
+| `audio_*.ko` | 使用 SM8150 音频 DLKM。通常 `audio_X.ko` 对应 `X_dlkm`，其中 `audio_machine_msmnile.ko` 对应 `machine_dlkm` | 22 |
+| `qca_cld3_wlan.ko` | 内部名 `wlan`。原厂 ELF 引用 `__icnss_register_driver`、`icnss_ce_request_irq`，含 `pld_snoc_probe` 和 WCN3990 版本串。使用 qcacld-3.0 的 default 配置和 SNOC 总线 | 1 |
+| `rmnet_perf.ko`、`rmnet_shs.ko` | 使用 CAF 的 SKB 解聚合、第一版下行标记和调度接口，沿用 HTC 树内 RMNET 基础驱动 | 2 |
+| `texfat.ko` | 移除商业模块及其加载项。内建 `CONFIG_EXFAT_FS=y`，默认字符集为 UTF-8，文件系统名为 `exfat`。依赖 `texfat` 名称或私有选项的用户空间需要另行核实 | 1 |
 
 22 个音频文件去掉 `audio_` 和 `.ko` 后依次为 `adsp_loader`、`apr`、`hdmi`、`machine_msmnile`、`mbhc`、`native`、`pinctrl_wcd`、`platform`、`q6`、`q6_notifier`、`q6_pdr`、`stub`、`swr`、`swr_ctrl`、`usf`、`wcd934x`、`wcd9360`、`wcd9xxx`、`wcd_core`、`wcd_spi`、`wglink`、`wsa881x`。注入时实际读取原厂 ELF 做映射。
 
@@ -39,6 +39,8 @@
 ```sh
 export INPUT="$(cd ../../rtx-private/input && pwd)"
 scripts/build_kernel_and_modules.sh audit
+# 首次组装时执行，已有 external 时跳过，脚本拒绝覆盖。
+python3 -B scripts/prepare_caf_external.py "$INPUT/kernel/caf_sm8150"
 scripts/build_kernel_and_modules.sh check
 OUTPUT="$PWD/out/kernel-only" scripts/build_kernel_and_modules.sh kernel
 RTX_EXTERNAL="$INPUT/kernel/external" OUTPUT="$PWD/out/full" scripts/build_kernel_and_modules.sh build
@@ -46,9 +48,10 @@ RTX_EXTERNAL="$INPUT/kernel/external" OUTPUT="$PWD/out/full" scripts/build_kerne
 
 - `audit` 只读扫描 vendor。镜像挂载后路径为 `/vendor/lib/modules`，在 debugfs 内从 `/lib/modules` 访问。
 - `check` 只做解包、补丁、DTC、配置合并和逐项校验。`kernel` 可独立生成 Image、Image.lz4-dtb、配置、版本、Module.symvers 及树内模块，不能据此将原厂 vendor 与新内核配对。
-- `build` 额外要求可信、干净的外部源码目录及顶层 `Kbuild`。它会被复制进容器临时目录，以同一个 `O=`、`M=<临时外部目录>` 执行一次 `modules`，让 modpost 同时处理交叉引用。顶层可以用 `obj-m += audio/ wlan/ rmnet_perf/ rmnet_shs/ texfat/` 引入已经适配外部构建的子树。各子树仍须提供对应的 Kbuild、SM8150 音频配置、头文件路径和 WLAN 配置。仅复制其他手机的 techpack 不能保证 HTC 的符号、固件和接口匹配。当前输入中没有这套工程。
-- 输出目录必须尚不存在。树内和外部模块均先去调试段，再用本次内核临时密钥签名。注入器检查模块名、设备别名、版本、签名尾标、强引用、导出方和每项 CRC。尾标仅用于检查签名步骤，未独立验证证书链。未提供的模块和新增的未满足依赖会中止封装。
-- 原厂目录只有 `modules.dep`、`modules.alias`，**没有 `modules.load`**。依赖表以绝对路径列出传递依赖，按逆序检查先决条件。例如 q6 的顺序为 pdr → notifier → apr → q6。保留原厂索引顺序并移除 WiGig 项。若输入另有 `modules.load`，仅删停用项并核对其余先后关系。没有新增开机全量加载动作。原有 RMNET 按属性加载的行为保留。
+- `full-*` 从 `external/fs/exfat` 接入开源驱动。`build` 将外部源码复制进容器临时目录，使用同一个内核输出目录执行一次树外模块构建，由 modpost 处理交叉引用。组装输入来自 [LineageOS SM8150 lineage-20](https://github.com/LineageOS/android_kernel_qcom_sm8150/tree/lineage-20)，保留源码中的相对链接。补丁按零模糊度应用。
+- `kernel/full/caf-4.14.patch` 移除 HTC 未提供的分片描述符、第二版下行标记、聚合统计和频率跟踪点。非线性 SKB 通过 `skb_header_pointer` 读取包头。旧版 ICNSS 没有空闲重启和关闭接口，改由 SNOC 直接调用对应驱动回调。音频使用旧版 MHI 投票接口，移除其他机型的 hana55 匹配项，不生成原厂未加载的独立 CPE 模块。
+- 输出目录必须尚不存在。树内和外部模块先去调试段，再用本次临时私钥签名。仅导出公钥证书，注入器核实其字节位于 Image 中，再用 OpenSSL CMS 逐个核验模块签名。校验还覆盖模块内部名、版本、设备别名、强引用、导出方和符号 CRC。构建另产出 7 个未列入原厂目录的树内模块，只校验和留存。
+- 原厂目录只有 `modules.dep`、`modules.alias`，**没有 `modules.load`**。依赖表以绝对路径列出传递依赖，按逆序检查先决条件。例如 q6 的顺序为 pdr → notifier → apr → q6。保留原厂索引顺序，移除 WiGig 和 texfat 项，按新模块依赖为 audio_mbhc 补入 audio_wcd_core。检查根目录和 /etc/init 下的初始化文件，若遇独立的 texfat 加载行则清理，遇复杂引用则停止。若输入另有 `modules.load`，仅删停用项并核对其余先后关系。没有新增开机全量加载动作。原有 RMNET 按属性加载的行为保留。
 - 在副本上更新模块、索引、`init.qcom.rc` 和 `init.mdm.sh`，保留 UID、GID、权限和 SELinux 标签。对原始及输出文件系统运行 `e2fsck -fn`，回读内容和目录后才发布。原始镜像有 `AVBf` 尾部，文件系统长度为 1,056,714,752 字节。输出 `vendor.img` 是去掉旧校验树和尾部的裸 ext4，**尚未完成目标分区所需的完整性封装，不可直接作为部署镜像**。没有修改原始文件，也未写设备。
 
 ### 全模块模式独有改动
@@ -134,7 +137,13 @@ grep . /sys/bus/msm_subsys/devices/*/name /sys/bus/msm_subsys/devices/*/state
 - 先启用匹配的 GPU/GMU，检查 GPUCC、电源域、固件与 zap-shader 保留区。沿 `drivers/gpu/drm/msm/adreno/{adreno_device.c,a6xx_gpu.c,a6xx_gmu.c}`、`msm_gem.c`、`msm_gem_submit.c` 验证 DRM 渲染节点、Mesa Freedreno、同步栅栏、挂起恢复和显示合成。
 - 原厂 EGL/Vulkan 若要求 KGSL，必须选择改用匹配的 DRM 图形栈，或另行移植 KGSL 的内存映射、上下文、提交、时间戳、同步和电源管理。设备文件改名无法提供 ioctl 语义。不要让两套 GPU 驱动争用同一硬件。最终分别验证无界面路由负载、面板合成、图形压力和热稳定性。
 
-## 本轮实际验证
+## 全模块离线验证（2026-12-31）
+
+使用 `rtx-kernel:4.14.84` 和 8 路并行完成构建。全模块配置 SHA-256 为 `104a3667091f87d03cf5a1aefe8e59c9f472f7a322e9f2d169b39d677c1018f8`。内核符号表含 `init_exfat_fs`、`nf_tables_module_init`。压缩帧解压后与 Image 逐字节一致，后接两段设备树。设备树编译仍报告原节点格式、中断属性等警告。
+
+36 个签名模块共 2975 条符号版本记录全部核验通过。镜像回读比对了 29 个模块、两个索引、61 个初始化文件及基带启动脚本，`e2fsck -fn` 返回 0。未连接硬件，音频、无线、数据转发及挂载行为待实机验证。每次完整构建生成新的签名密钥，二进制哈希仅用于核对此次产物。
+
+## 早期封装试验记录（未接入 CAF）
 
 - 原 10 个补丁和全模块补丁均按零模糊度应用。用树内 Kconfig 工具复现冻结配置 SHA-256 `2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902`，全模块配置为 `107c0309175e3a32cc0b1838942446c949dd75ae6c32057734627150dcb5026f`。
 - 在 Mac 用 Clang 23 交叉编译改动文件、Zstd、部分 nftables、sockmap 和四个树内模块的源文件。用 LLD 分别对 eSOC 和 zcomp 相关对象做可重定位链接。此检查未执行完整 Kbuild、modpost 和最终 Image 链接。

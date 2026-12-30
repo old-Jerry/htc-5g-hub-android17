@@ -15,7 +15,11 @@ import tempfile
 DIRECTORY = "/lib/modules/"
 INIT = "/etc/init/hw/init.qcom.rc"
 MDM = "/bin/init.mdm.sh"
-DISABLED = {"msm_11ad_proxy.ko", "wil6210.ko"}
+DISABLED = {"msm_11ad_proxy.ko", "wil6210.ko", "texfat.ko"}
+TRAILER = b"~Module signature appended~\n"
+OPENSSL = next((str(path) for path in (Path("/opt/homebrew/opt/openssl@3/bin/openssl"),
+                                       Path("/usr/local/opt/openssl@3/bin/openssl"))
+                if path.is_file()), "openssl")
 SBIN = Path("/opt/homebrew/opt/e2fsprogs/sbin")
 
 
@@ -71,6 +75,46 @@ def module(data, *, stock=False):
     return Module(name, info[b"vermagic"].decode("ascii").strip(), set(deps) - {""}, versions, aliases)
 
 
+def verify_signature(data, certificate, work):
+    """只使用从本次内核确认的公钥，核验分离式 PKCS#7 签名。"""
+    require(data.endswith(TRAILER), "缺少模块签名尾标")
+    end = len(data) - len(TRAILER) - 12
+    require(end > 0, "模块签名头截断")
+    header, length = struct.unpack_from(">8sI", data, end)
+    require(header == b"\0\0\2" + bytes(5) and 0 < length < end, "模块签名格式无效")
+    signature = work / "signature.der"
+    signature.write_bytes(data[end - length:end])
+    # 公钥来自内核，禁用签名包内的证书，避免信任其他签发者。
+    content = work / "unsigned.ko"
+    content.write_bytes(data[:end - length])
+    proc = subprocess.run([OPENSSL, "cms", "-verify", "-binary", "-inform", "DER",
+                           "-in", signature, "-content", content, "-nointern", "-noverify",
+                           "-certfile", certificate],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    require(proc.returncode == 0, "模块签名验证失败")
+
+
+def verify_signatures(build, payloads):
+    cert = (build / "signing_key.x509").read_bytes()
+    require(cert and cert in (build / "Image").read_bytes(), "签名证书未嵌入本次内核")
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        work = Path(tmp)
+        pem = work / "certificate.pem"
+        subprocess.run([OPENSSL, "x509", "-inform", "DER", "-out", pem], input=cert, check=True)
+        for name, data in payloads.items():
+            try:
+                verify_signature(data, pem, work)
+            except ValueError as exc:
+                raise ValueError(f"{name}：{exc}") from exc
+
+
+def wlan_target(data, info):
+    require({"__icnss_register_driver", "icnss_wlan_enable", "icnss_ce_request_irq"}
+            <= info.versions.keys() and all(token in data for token in
+            (b"pld_snoc_probe", b"hif_snoc_enable_bus", b"WCN3990_V1")),
+            "无线模块缺少原厂 WCN3990 的 SNOC 和 ICNSS 接口")
+
+
 def validated(build, stock):
     release = (build / "kernel.release").read_text().strip()
     require(release == "4.14.84-perf", f"内核版本异常 {release}")
@@ -80,28 +124,35 @@ def validated(build, stock):
             crc, symbol, owner, *_ = line.split()
             value = int(crc, 16), Path(owner).name.replace("-", "_")
             require(symbols.setdefault(symbol, value) == value, f"重复导出 {symbol}")
+    expected = {m.name: f for f, m in stock.items() if f not in DISABLED}
+    require(len(expected) == len(stock.keys() - DISABLED), "原厂模块内部名称重复")
+    payloads = {p.stem: p.read_bytes() for p in sorted((build / "modules").glob("*.ko"))}
+    missing = expected.keys() - payloads.keys()
+    require(not missing, "缺少本次构建的模块：" + ", ".join(sorted(missing)))
     files = {}
-    missing = []
-    for filename, old in stock.items():
-        if filename in DISABLED:
-            continue
-        path = build / "modules" / (old.name + ".ko")
-        if not path.is_file():
-            missing.append(path.name)
-            continue
-        data = path.read_bytes()
+    for name, data in payloads.items():
+        filename = expected.get(name, name + ".ko")
         new = module(data)
-        require(new.name == old.name and new.magic == release + " " + old.magic.split(" ", 1)[1],
-                f"{filename} 的名称或版本不匹配")
-        require(new.aliases == old.aliases, f"{filename} 的设备别名已变化，需复核 modules.alias")
-        require(data.endswith(b"~Module signature appended~\n"), f"{filename} 缺少签名尾标")
+        require(new.name == name and name + ".ko" not in DISABLED, f"{filename} 的内部名称异常")
+        require(data.endswith(TRAILER), f"{filename} 缺少签名尾标")
+        require(new.depends <= payloads.keys(), f"{filename} 的依赖模块不完整")
+        if name in expected:
+            old = stock[filename]
+            require(new.magic == release + " " + old.magic.split(" ", 1)[1],
+                    f"{filename} 的版本不匹配")
+            require(new.aliases == old.aliases, f"{filename} 的设备别名已变化，需复核 modules.alias")
+            if name == "wlan":
+                wlan_target(data, new)
+            files[filename] = data
+        else:
+            require(new.magic.startswith(release + " "), f"{filename} 的内核版本不匹配")
         for symbol, crc in new.versions.items():
             actual, owner = symbols.get(symbol, (None, None))
             require(crc == actual, f"{filename} 的 {symbol} 版本不匹配或未导出")
             require(owner == "vmlinux" or owner in new.depends,
                     f"{filename} 缺少提供 {symbol} 的模块 {owner}")
-        files[filename] = data
-    require(not missing, "缺少本次构建的模块：" + ", ".join(missing))
+    verify_signatures(build, payloads)
+    print(f"已核验 {len(payloads)} 个模块的导出符号、版本和签名，选入 {len(files)} 个")
     return files
 
 
@@ -118,11 +169,18 @@ def indexes(original, modules):
             continue
         paths = [target, *items.split()]
         require(all(p == "/vendor/lib/modules/" + Path(p).name for p in paths), "模块路径异常")
-        f, *others = [Path(p).name for p in paths]
-        require(f in modules and f not in deps and set(others) <= modules.keys(), f"依赖表异常 {f}")
+        f, *listed = [Path(p).name for p in paths]
+        require(f in modules and f not in deps, f"依赖表异常 {f}")
+        # 清除已退役的文件引用，真实 ELF 仍依赖它时由下方检查拒绝。
+        others = [item for item in listed if item not in DISABLED]
+        if f == "audio_mbhc.ko" and "wcd_core_dlkm" in modules[f].depends and not others:
+            others = ["audio_wcd_core.ko"]
+        require(set(others) <= modules.keys(), f"依赖表异常 {f}")
         require(modules[f].depends <= names.keys() and
                 {names[n] for n in modules[f].depends} <= set(others), f"新增依赖未满足 {f}")
         deps[f] = others
+        if others != listed:
+            line = (target + ":" + "".join(" /vendor/lib/modules/" + n for n in others) + "\n").encode()
         kept.append(line)
     require(deps.keys() == modules.keys(), "依赖表与模块不一致")
     # Android modprobe 逆序装载依赖列表，逐个检查先决条件。
@@ -132,9 +190,13 @@ def indexes(original, modules):
             require(item not in ready and set(deps[item]) <= ready, f"依赖顺序冲突 {f} -> {item}")
             ready.add(item)
     result["modules.dep"] = b"".join(kept)
-    result["modules.alias"] = b"".join(
-        line for line in original["modules.alias"].splitlines(keepends=True)
-        if not line.split() or line.split()[-1].decode() + ".ko" not in DISABLED)
+    kept = []
+    for line in original["modules.alias"].splitlines(keepends=True):
+        fields = line.split(b"#", 1)[0].split()
+        if fields and Path(fields[-1].decode()).name.removesuffix(".ko") + ".ko" in DISABLED:
+            continue
+        kept.append(line)
+    result["modules.alias"] = b"".join(kept)
     if "modules.load" in original:
         kept = []
         order = []
@@ -151,6 +213,20 @@ def indexes(original, modules):
             require(not set(deps[f]).intersection(order[i:]), f"加载顺序冲突 {f}")
         result["modules.load"] = b"".join(kept)
     return result
+
+
+def retire_texfat(data):
+    """仅删除独立的加载指令，复杂命令须复核，以免误删其他动作。"""
+    kept = []
+    for line in data.splitlines(keepends=True):
+        cmd = line.split(b"#", 1)[0].strip()
+        if re.fullmatch(rb"insmod\s+(?:-f\s+)?(?:(?:/system)?/vendor/lib/modules/)?"
+                        rb"texfat\.ko(?:\s+[^\s;|&]+=[^\s;|&]+)*", cmd):
+            continue
+        require(not re.search(rb"(?<![\w-])texfat(?:\.ko)?(?![\w-])", cmd),
+                "发现未识别的 texfat 初始化指令，停止封装")
+        kept.append(line)
+    return b"".join(kept)
 
 
 def disable_wigig(data):
@@ -197,6 +273,27 @@ class Ext4:
         errors = [s for s in proc.stderr.splitlines() if not s.startswith("debugfs ")]
         require(not proc.returncode and not errors, f"{command} 失败 {proc.stderr}")
         return proc.stdout
+
+    def init_files(self):
+        # 原厂根目录有 ueventd.rc，其余初始化规则位于 /etc/init 及其子目录。
+        pending = ["/", "/etc/init"]
+        while pending:
+            folder = pending.pop()
+            for line in self.debug("ls -p " + folder).splitlines():
+                if not line:
+                    continue
+                fields = line.split("/")
+                name = fields[5]
+                if name in (".", ".."):
+                    continue
+                path = str(Path(folder) / name)
+                if folder != "/" and fields[2].startswith("04"):
+                    require(re.fullmatch(r"[a-zA-Z0-9_.@+-]+", name), "初始化目录名异常")
+                    pending.append(path)
+                elif name.endswith(".rc"):
+                    require(fields[2].startswith("10") and re.fullmatch(r"[a-zA-Z0-9_.@+-]+", name),
+                            f"初始化文件异常 {path}")
+                    yield path
 
     def inventory(self):
         result = set()
@@ -291,7 +388,7 @@ def main():
     if (args.audit and (args.build or args.output)) or (not args.audit and not (args.build and args.output)):
         parser.error("请选择 --audit 或同时提供 --build 和 --output")
     check(args.vendor)
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=args.output.parent if args.output else None) as temp:
         fs = Ext4(args.vendor, Path(temp))
         entries = fs.inventory()
         stock = {f: module(fs.read(DIRECTORY + f), stock=True) for f in sorted(entries) if f.endswith(".ko")}
@@ -299,13 +396,24 @@ def main():
         original = {f: fs.read(DIRECTORY + f) for f in entries - stock.keys()}
         if args.audit:
             for f, m in stock.items():
-                print(f"{f:32} {m.name:25} {m.magic.split()[0]}")
+                print(f"{f:32} {m.name:25} {m.magic} 依赖 {','.join(sorted(m.depends)) or '无'}")
             print(f"{len(stock)} 个模块，索引 {', '.join(sorted(original))}，文件系统 {raw_size(args.vendor)} 字节")
             return
+        config = (args.build / ".config").read_text().splitlines()
+        require({"CONFIG_EXFAT_FS=y", "CONFIG_NF_TABLES=y", "CONFIG_ICNSS=y"} <= set(config),
+                "缺少内建 exFAT、NF_TABLES 或 ICNSS")
+        wlan_target(fs.read(DIRECTORY + "qca_cld3_wlan.ko"), stock["qca_cld3_wlan.ko"])
         files = validated(args.build, stock)
         files.update(indexes(original, {f: module(data) for f, data in files.items()}))
         changes = {DIRECTORY + f: data for f, data in files.items()}
-        changes[INIT] = disable_wigig(fs.read(INIT))
+        for path in fs.init_files():
+            before = fs.read(path)
+            after = retire_texfat(before)
+            if path == INIT:
+                after = disable_wigig(after)
+            if after != before:
+                changes[path] = after
+        require(INIT in changes, "未找到预期的初始化规则")
         changes[MDM] = guard_mdm(fs.read(MDM))
         repack(args.vendor, args.output, changes, entries - DISABLED)
 

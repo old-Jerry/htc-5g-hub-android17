@@ -9,6 +9,7 @@ import io
 import itertools
 from pathlib import Path
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -561,7 +562,61 @@ class VendorModules(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     vendor.validated(root, stock)
             ko.write_bytes(self.elf("q6_dlkm"))
-            self.assertEqual(vendor.validated(root, stock), {"audio_q6.ko": ko.read_bytes()})
+            with mock.patch.object(vendor, "verify_signatures") as verify:
+                self.assertEqual(vendor.validated(root, stock), {"audio_q6.ko": ko.read_bytes()})
+                verify.assert_called_once_with(root, {"q6_dlkm": ko.read_bytes()})
+
+    def test_signature(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key, cert = root / "key", root / "cert"
+            data = self.elf("q6_dlkm").removesuffix(vendor.TRAILER)
+            subprocess.run([vendor.OPENSSL, "req", "-new", "-x509", "-nodes", "-newkey", "rsa:2048",
+                            "-subj", "/CN=RTX", "-keyout", key, "-out", cert], check=True, capture_output=True)
+            der = subprocess.check_output([vendor.OPENSSL, "x509", "-in", cert, "-outform", "DER"])
+            (root / "signing_key.x509").write_bytes(der)
+            (root / "Image").write_bytes(b"RTX" + der)
+            sig = subprocess.check_output([vendor.OPENSSL, "cms", "-sign", "-binary", "-noattr",
+                                           "-nocerts", "-md", "sha512", "-signer", cert, "-inkey", key,
+                                           "-outform", "DER"], input=data)
+            signed = data + sig + struct.pack(">8sI", b"\0\0\2", len(sig)) + vendor.TRAILER
+            vendor.verify_signatures(root, {"q6_dlkm": signed})
+            for bad in (b"@" + signed[1:], data + vendor.TRAILER, signed[:-1]):
+                with self.assertRaises(ValueError):
+                    vendor.verify_signatures(root, {"q6_dlkm": bad})
+            (root / "Image").write_bytes(b"RTX")
+            with self.assertRaisesRegex(ValueError, "未嵌入"):
+                vendor.verify_signatures(root, {"q6_dlkm": signed})
+
+    def test_retire_texfat(self):
+        mods = {"audio_mbhc.ko": vendor.Module("mbhc_dlkm", "", {"wcd_core_dlkm"}, {}),
+                "audio_wcd_core.ko": vendor.Module("wcd_core_dlkm", "", set(), {})}
+        idx = {"modules.dep": b"/vendor/lib/modules/audio_mbhc.ko: /vendor/lib/modules/texfat.ko\n"
+                              b"/vendor/lib/modules/audio_wcd_core.ko:\n/vendor/lib/modules/texfat.ko:\n",
+               "modules.alias": b"alias fs-texfat texfat # 1\nalias sound audio_wcd_core\n",
+               "modules.load": b"texfat\naudio_wcd_core.ko\naudio_mbhc.ko\n"}
+        result = vendor.indexes(idx, mods)
+        self.assertNotIn(b"texfat", b"".join(result.values()))
+        self.assertIn(b"audio_mbhc.ko: /vendor/lib/modules/audio_wcd_core.ko", result["modules.dep"])
+        self.assertEqual(result["modules.load"], b"audio_wcd_core.ko\naudio_mbhc.ko\n")
+        mods["audio_wcd_core.ko"].depends.add("texfat")
+        with self.assertRaises(ValueError):
+            vendor.indexes(idx, mods)
+        keep = b"on boot\n    insmod /vendor/lib/modules/qca_cld3_wlan.ko\n"
+        self.assertEqual(vendor.retire_texfat(keep + b"    insmod /vendor/lib/modules/texfat.ko x=1\n"), keep)
+        with self.assertRaises(ValueError):
+            vendor.retire_texfat(b"    exec -- /vendor/bin/modprobe texfat other\n")
+
+    def test_wlan_target(self):
+        data = b"pld_snoc_probe hif_snoc_enable_bus WCN3990_V1"
+        info = vendor.Module("wlan", "", set(), {"__icnss_register_driver": 1, "icnss_wlan_enable": 2,
+                                                 "icnss_ce_request_irq": 3})
+        vendor.wlan_target(data, info)
+        with self.assertRaises(ValueError):
+            vendor.wlan_target(b"QCA6390", info)
+        info.versions.clear()
+        with self.assertRaises(ValueError):
+            vendor.wlan_target(data, info)
 
     def test_mdm_guard(self):
         original = b'baseband=`getprop ro.baseband`\nstart vendor.mdm_helper\n'
@@ -570,7 +625,7 @@ class VendorModules(unittest.TestCase):
             vendor.guard_mdm(guarded)
         with tempfile.TemporaryDirectory() as temp:
             status = Path(temp) / "status"
-            script = guarded.replace(b"/sys/module/rtx/parameters/sdx50m_reset_held", str(status).encode())
+            script = guarded.replace(b"/sys/module/rtx/parameters/sdx50m_reset_held", shlex.quote(str(status)).encode())
             for value in (None, "Y", "N"):
                 if value:
                     status.write_text(value + "\n")
