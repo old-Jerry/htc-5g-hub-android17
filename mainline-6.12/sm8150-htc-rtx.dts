@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * HTC 5G Hub（rt5 / htc_rtx），以 XC01、XC02、A 的接线为准。
+ * 出处为 HTCdev 4.14.83 的 htc/sm8150-htc_rtx-a-overlay.dts 及其包含文件。
+ * 引脚和用电器取自合成树。上游 MTP 提供电源父级参考，尚需核板。
+ * 未验证的外设保持停用，尤其不能将此树原样用于风扇在 SE17 的早期板。
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+#include "sm8150.dtsi"
+#include "pm8150.dtsi"
+#include "pm8150b.dtsi"
+#include "pm8150l.dtsi"
+
+/ {
+	model = "HTC 5G Hub (RTX XC/A)";
+	compatible = "htc,rtx", "qcom,sm8150";
+
+	/* 沿用上游基树的内存入口，容量须由启动固件填写。 */
+	reserved-memory {
+		/* HTC 公共树中连续的 RTB、调试、启动日志及崩溃记录区。 */
+		memory@85200000 {
+			reg = <0 0x85200000 0 0x00500000>;
+			no-map;
+		};
+
+		/* 下游移除区减去上游已有的 TZ 和 RMTFS 两段。 */
+		memory@89d00000 {
+			reg = <0 0x89d00000 0 0x01a00000>;
+			no-map;
+		};
+
+		/* HTC 无线日志区紧接 CDSP。 */
+		memory@99d00000 {
+			reg = <0 0x99d00000 0 0x02000000>;
+			no-map;
+		};
+
+		/* 启动画面和显示转储共用同一物理范围，只保留一次。 */
+		memory@9c000000 {
+			reg = <0 0x9c000000 0 0x02400000>;
+			no-map;
+		};
+
+		/* SDX50M 的两段加载缓冲。 */
+		memory@a0000000 {
+			reg = <0 0xa0000000 0 0x03c00000>;
+			no-map;
+		};
+
+		/* 下游 MHI 池的分配窗口与池等大，先保留，暂不交给端点。 */
+		mhi_pool: memory@a3c00000 {
+			compatible = "shared-dma-pool";
+			reg = <0 0xa3c00000 0 0x01000000>;
+			no-map;
+		};
+
+		/* 下游 CDSP 专用区。 */
+		memory@a4c00000 {
+			reg = <0 0xa4c00000 0 0x03c00000>;
+			no-map;
+		};
+	};
+
+	/* sm8150-htc_rtx-key.dtsi 的两个独立低有效键。 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&keys_default>;
+		pinctrl-names = "default";
+
+		key-power {
+			gpios = <&tlmm 9 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_POWER>;
+			debounce-interval = <20>;
+			wakeup-source;
+		};
+
+		key-volume-down {
+			gpios = <&tlmm 12 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_VOLUMEDOWN>;
+			debounce-interval = <20>;
+			wakeup-source;
+		};
+	};
+
+	/* 与主线 MTP 相同，将下游的固定 S4A 单独建模。 */
+	vreg_s4a: regulator-s4a {
+		compatible = "regulator-fixed";
+		regulator-name = "pm8150_s4";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+
+	/* 次口供电由 GPIO125 高电平打开。接入主机电源管理前不驱动。 */
+	usb_secondary_vbus: regulator-usb-secondary {
+		compatible = "regulator-fixed";
+		regulator-name = "usb1_otg_vbus";
+		gpio = <&tlmm 125 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		status = "disabled";
+	};
+};
+
+/*
+ * 数值取合成树中的实际电压轨。ARC 等级和休眠投票不能当作独立 LDO。
+ * 电池端输入电压随工况变化，不声明虚构的固定电压。
+ */
+&apps_rsc {
+	regulators-0 {
+		compatible = "qcom,pm8150-rpmh-regulators";
+		qcom,pmic-id = "a";
+		vdd-l2-l10-supply = <&vreg_bob>;
+		vdd-l3-l4-l5-l18-supply = <&vreg_s6a>;
+		vdd-l6-l9-supply = <&vreg_s8c>;
+		vdd-l7-l12-l14-l15-supply = <&vreg_s5a>;
+		vdd-l13-l16-l17-supply = <&vreg_bob>;
+
+		vreg_s5a: smps5 {
+			regulator-name = "pm8150_s5";
+			regulator-min-microvolt = <1904000>;
+			regulator-max-microvolt = <2040000>;
+		};
+
+		vreg_s6a: smps6 {
+			regulator-name = "pm8150_s6";
+			regulator-min-microvolt = <920000>;
+			regulator-max-microvolt = <1128000>;
+		};
+
+		vreg_l2a: ldo2 {
+			regulator-name = "pm8150_l2";
+			regulator-min-microvolt = <3072000>;
+			regulator-max-microvolt = <3072000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l5a: ldo5 {
+			regulator-name = "pm8150_l5";
+			regulator-min-microvolt = <880000>;
+			regulator-max-microvolt = <880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l9a: ldo9 {
+			regulator-name = "pm8150_l9";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l10a: ldo10 {
+			regulator-name = "pm8150_l10";
+			regulator-min-microvolt = <2504000>;
+			regulator-max-microvolt = <2960000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l12a: ldo12 {
+			regulator-name = "pm8150_l12";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l14a: ldo14 {
+			regulator-name = "pm8150_l14";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1880000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l17a: ldo17 {
+			regulator-name = "pm8150_l17";
+			regulator-min-microvolt = <2800000>;
+			regulator-max-microvolt = <2800000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+	};
+
+	/* PM8150B 的充电、端口及升压电源走独立驱动，PM8150L 使用编号 c。 */
+	regulators-1 {
+		compatible = "qcom,pm8150l-rpmh-regulators";
+		qcom,pmic-id = "c";
+		vdd-l1-l8-supply = <&vreg_s4a>;
+		vdd-l2-l3-supply = <&vreg_s8c>;
+		vdd-l7-l11-supply = <&vreg_bob>;
+
+		vreg_bob: bob {
+			regulator-name = "pm8150l_bob";
+			regulator-min-microvolt = <3008000>;
+			regulator-max-microvolt = <4000000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+		};
+
+		vreg_s8c: smps8 {
+			regulator-name = "pm8150l_s8";
+			regulator-min-microvolt = <1352000>;
+			regulator-max-microvolt = <1352000>;
+		};
+
+		vreg_l3c: ldo3 {
+			regulator-name = "pm8150l_l3";
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1200000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+		};
+
+		vreg_l7c: ldo7 {
+			regulator-name = "pm8150l_l7";
+			regulator-min-microvolt = <2856000>;
+			regulator-max-microvolt = <3104000>;
+			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+
+		vreg_l8c: ldo8 {
+			regulator-name = "pm8150l_l8";
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1800000>;
+			regulator-boot-on;
+			regulator-always-on;
+		};
+	};
+};
+
+/* UFS 两通道和 ref_clk 继承基树。RPMH_CXO_CLK 为 38.4 MHz 二分频。 */
+&ufs_mem_hc {
+	/* 下游的 ufs_reset 专用焊盘在主线编号为 175。 */
+	reset-gpios = <&tlmm 175 GPIO_ACTIVE_LOW>;
+	vcc-supply = <&vreg_l10a>;
+	vcc-max-microamp = <750000>;
+	vccq-supply = <&vreg_l9a>;
+	vccq-max-microamp = <700000>;
+	vccq2-supply = <&vreg_s4a>;
+	vccq2-max-microamp = <750000>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l5a>;
+	vdda-pll-supply = <&vreg_l3c>;
+	status = "okay";
+};
+
+/* 三组 GENI 总线分别引用同编号的 GPI 通道，基树默认关闭。 */
+&gpi_dma0 {
+	status = "okay";
+};
+
+&gpi_dma1 {
+	status = "okay";
+};
+
+&gpi_dma2 {
+	status = "okay";
+};
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&qupv3_id_2 {
+	status = "okay";
+};
+
+/* 下游公共树将四组总线的工作、休眠驱动强度都提升到 8 mA。 */
+&qup_i2c4_default {
+	drive-strength = <8>;
+};
+
+&qup_i2c7_default {
+	drive-strength = <8>;
+};
+
+&qup_i2c9_default {
+	drive-strength = <8>;
+};
+
+&qup_i2c17_default {
+	drive-strength = <8>;
+};
+
+/*
+ * SE4 的左右 TAS2557 为 0x4c、0x4d，共用 GPIO18 复位。
+ * 左右中断接 PM8150L 的 1、2。主线没有 HTC 的双声道绑定，
+ * 保持总线关闭，待共享复位和校准流程就绪后再注册两个地址。
+ */
+&i2c4 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_i2c4_default>;
+	pinctrl-1 = <&i2c4_sleep>;
+	status = "disabled";
+};
+
+/* SE7 仅接入有驱动记录的 INT1。裸树标志为零，上升沿来自 HTC 驱动。 */
+&i2c7 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_i2c7_default>;
+	pinctrl-1 = <&i2c7_sleep>;
+	status = "okay";
+
+	accelerometer@18 {
+		/* 型号依据测试机传感器报告，仍需按板号核对芯片标识。 */
+		compatible = "bosch,bma253";
+		reg = <0x18>;
+		pinctrl-0 = <&accel_default>;
+		pinctrl-names = "default";
+		interrupts-extended = <&tlmm 132 IRQ_TYPE_EDGE_RISING>;
+		vddio-supply = <&vreg_l8c>;
+		/* HTC 只命名了 1.8 V 轨，未指明另一电源脚的去向。 */
+		mount-matrix = "-1", "0", "0",
+			       "0", "-1", "0",
+			       "0", "0", "1";
+	};
+};
+
+/* XC/A 由芯片内部产生 PWM。两路电源随引脚状态切换，不占用 SoC PWM。 */
+&i2c9 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_i2c9_default>;
+	pinctrl-1 = <&i2c9_sleep>;
+	status = "okay";
+
+	fan-controller@50 {
+		compatible = "adi,max31760";
+		reg = <0x50>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&fan_default>;
+		pinctrl-1 = <&fan_sleep>;
+	};
+};
+
+/* 触摸与液晶有独立复位线。此处为待提交的触摸绑定，不冒用其他型号。 */
+&i2c17 {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&qup_i2c17_default>;
+	pinctrl-1 = <&i2c17_sleep>;
+	status = "okay";
+
+	touchscreen@38 {
+		compatible = "focaltech,ft8607";
+		reg = <0x38>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&touch_irq_default &touch_reset_default>;
+		/* HTC 驱动用 0x02 申请下降沿，与树中 0x2008 有冲突，须用波形确认。 */
+		interrupts-extended = <&tlmm 122 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 54 GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <720>;
+		touchscreen-size-y = <1280>;
+		status = "disabled";
+	};
+};
+
+/* 暂不接管显示。主线面板驱动须实现原厂初始化、断电和时序。 */
+&mdss_dsi0 {
+	vdda-supply = <&vreg_l3c>;
+	status = "disabled";
+
+	panel@0 {
+		/* 拟议的板级匹配名。原生竖屏，横屏由合成器和输入栈统一旋转。 */
+		compatible = "truly,ft8607-htc-rtx";
+		reg = <0>;
+		vddio-supply = <&vreg_l14a>;
+		vdd-supply = <&vreg_l17a>;
+		reset-gpios = <&tlmm 6 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default", "sleep";
+		pinctrl-0 = <&panel_default &panel_te>;
+		pinctrl-1 = <&panel_sleep &panel_te>;
+		backlight = <&pm8150l_wled>;
+		status = "disabled";
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};
+
+&mdss_dsi0_phy {
+	vdds-supply = <&vreg_l5a>;
+	status = "disabled";
+};
+
+/* 下游 string-cfg 是位图 0x03，选第 0、1 串。 */
+&pm8150l_wled {
+	qcom,enabled-strings = <0 1>;
+	qcom,current-limit-microamp = <25000>;
+	max-brightness = <4095>;
+	status = "disabled";
+};
+
+/* 主口先仅作设备使用。PM8150B 的外置 VBUS、VCONN 开关仍需独立驱动。 */
+&usb_1 {
+	status = "okay";
+};
+
+&usb_1_dwc3 {
+	dr_mode = "peripheral";
+};
+
+&usb_1_hsphy {
+	vdda-pll-supply = <&vreg_l5a>;
+	vdda18-supply = <&vreg_l12a>;
+	vdda33-supply = <&vreg_l2a>;
+	status = "okay";
+};
+
+&usb_1_qmpphy {
+	vdda-phy-supply = <&vreg_l3c>;
+	vdda-pll-supply = <&vreg_l5a>;
+	status = "okay";
+};
+
+/* FSA3030 在 GPIO20、19 上用双位编码，未经方向协商不得接通 AUX。 */
+&pm8150b_typec {
+	vdd-pdphy-supply = <&vreg_l2a>;
+	status = "disabled";
+};
+
+/* 次口下游为 usb1。先核对集线器拓扑和 GPIO125 供电时序。 */
+&usb_2 {
+	status = "disabled";
+};
+
+&usb_2_dwc3 {
+	dr_mode = "host";
+};
+
+&usb_2_hsphy {
+	vdda-pll-supply = <&vreg_l5a>;
+	vdda18-supply = <&vreg_l12a>;
+	vdda33-supply = <&vreg_l2a>;
+	status = "disabled";
+};
+
+&usb_2_qmpphy {
+	vdda-phy-supply = <&vreg_l3c>;
+	vdda-pll-supply = <&vreg_l5a>;
+	status = "disabled";
+};
+
+/* 固件目录为本移植的约定。核实对应版本的完整固件后再分别启用。 */
+&remoteproc_mpss {
+	/* 片内 X24，继承主线的内存、GLINK 和 SMP2P。 */
+	firmware-name = "qcom/sm8150/htc/rtx/modem.mdt";
+	status = "disabled";
+};
+
+&remoteproc_adsp {
+	/* Tavil 的 SLIMbus 控制器和音频路由仍需独立移植。 */
+	firmware-name = "qcom/sm8150/htc/rtx/adsp.mdt";
+	status = "disabled";
+};
+
+&pcie1 {
+	/* SDX50M 另需外部基带控制时序与 MHI，不能随 X24 同时拉起。 */
+	status = "disabled";
+};
+
+&gmu {
+	status = "disabled";
+};
+
+&gpu {
+	status = "disabled";
+
+	zap-shader {
+		firmware-name = "qcom/sm8150/htc/rtx/a640_zap.mdt";
+	};
+};
+
+&tlmm {
+	/* 沿用上游 MTP 的保留范围，不启用与其冲突的串口。 */
+	gpio-reserved-ranges = <0 4>, <126 4>;
+
+	keys_default: keys-default-state {
+		pins = "gpio9", "gpio12";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	accel_default: accel-default-state {
+		pins = "gpio132", "gpio133";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	fan_default: fan-default-state {
+		pins = "gpio16", "gpio15";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+		output-high;
+	};
+
+	fan_sleep: fan-sleep-state {
+		pins = "gpio16", "gpio15";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	touch_irq_default: touch-irq-default-state {
+		pins = "gpio122";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	touch_reset_default: touch-reset-default-state {
+		pins = "gpio54";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+		output-low;
+	};
+
+	/* TE 为专用复用功能，两个状态均下拉，不能同时作为普通输出。 */
+	panel_te: panel-te-state {
+		pins = "gpio8";
+		function = "mdp_vsync";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	panel_default: panel-default-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-disable;
+	};
+
+	panel_sleep: panel-sleep-state {
+		pins = "gpio6";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	i2c4_sleep: i2c4-sleep-state {
+		pins = "gpio51", "gpio52";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	i2c7_sleep: i2c7-sleep-state {
+		pins = "gpio98", "gpio99";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	i2c9_sleep: i2c9-sleep-state {
+		pins = "gpio39", "gpio40";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+
+	i2c17_sleep: i2c17-sleep-state {
+		pins = "gpio55", "gpio56";
+		function = "gpio";
+		drive-strength = <8>;
+		bias-pull-up;
+	};
+};
