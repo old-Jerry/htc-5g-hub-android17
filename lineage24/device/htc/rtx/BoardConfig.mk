@@ -45,10 +45,13 @@ ifneq ($(RTX_DISABLE_SDX50M),)
 BOARD_KERNEL_CMDLINE += rtx.disable_sdx50m=1
 endif
 BOARD_KERNEL_IMAGE_NAME := Image.lz4-dtb
-TARGET_KERNEL_SOURCE := kernel/htc/rtx
-TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
+TARGET_KERNEL_VERSION := 4.14
 ifneq ($(wildcard vendor/htc/rtx/kernel/Image.lz4-dtb),)
 TARGET_PREBUILT_KERNEL := vendor/htc/rtx/kernel/Image.lz4-dtb
+TARGET_FORCE_PREBUILT_KERNEL := true
+else
+TARGET_KERNEL_SOURCE := kernel/htc/rtx
+TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
 endif
 ifneq ($(wildcard vendor/htc/rtx/kernel/dtbo.img),)
 BOARD_PREBUILT_DTBOIMAGE := vendor/htc/rtx/kernel/dtbo.img
