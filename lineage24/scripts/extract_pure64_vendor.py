@@ -20,7 +20,8 @@ REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/andro
             "etc/init/manifest_sku.rc", "etc/fs_config_dirs", "etc/fs_config_files",
             "etc/passwd", "etc/group", "build.prop", "default.prop", "etc/fstab.htc_rtx", "etc/fstab.qcom",
             "etc/init/hw/init.htc_rtx.rc", "etc/seccomp_policy/mediacodec.policy",
-            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml"}
+            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml",
+            "bin/toybox_vendor", "bin/toolbox", "bin/grep", "bin/awk", "bin/sh", "bin/logwrapper", "bin/dumpsys"}
 # 这些接口由设备树声明，避免两个清单同时注册。
 OWNED = {"android.hardware." + s for s in (
     "audio", "audio.effect", "camera.provider", "cas", "media.omx", "gnss",
@@ -85,6 +86,8 @@ def generate(root, paths, packed):
         # 旧版策略、预优化包及整机配置只保留作比对，不覆盖新构建产物。
         if rel in REPLACED or rel.startswith(("etc/permissions/android.hardware.camera.", "app/",
                                               "overlay/", "etc/selinux/", "etc/vintf/")):
+            continue
+        if rel.startswith("bin/") and paths[rel] in ("toybox_vendor", "toolbox", "grep"):
             continue
         name = "rtx_blob_" + hashlib.sha256(rel.encode()).hexdigest()[:20]
         if paths[rel] is not None or rel.endswith("/rtx_mount"):
