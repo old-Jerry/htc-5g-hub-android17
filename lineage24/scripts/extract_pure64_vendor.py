@@ -87,10 +87,11 @@ def generate(root, paths, packed):
                                               "overlay/", "etc/selinux/", "etc/vintf/")):
             continue
         name = "rtx_blob_" + hashlib.sha256(rel.encode()).hexdigest()[:20]
-        if paths[rel] is not None:
+        if paths[rel] is not None or rel.endswith("/rtx_mount"):
+            target = paths[rel] if paths[rel] is not None else ".empty"
             packages.append(name)
             bp.append(f'install_symlink {{ name: "{name}", soc_specific: true, '
-                      f'installed_location: "{rel}", symlink_target: {json.dumps(paths[rel])}, }}')
+                      f'installed_location: "{rel}", symlink_target: {json.dumps(target)}, }}')
             continue
         if rel not in packed:
             copy_files.append(f"    vendor/htc/rtx/proprietary/{rel}:$(TARGET_COPY_OUT_VENDOR)/{rel}")
