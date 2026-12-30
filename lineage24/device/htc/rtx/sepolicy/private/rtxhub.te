@@ -18,9 +18,9 @@ allow rtxhubd shell_exec:file rx_file_perms;
 allow rtxhubd toolbox_exec:file rx_file_perms;
 allow rtxhubd rtxhub_script_exec:file r_file_perms;
 allow rtxhubd system_file:file { rx_file_perms lock };
-r_dir_file(rtxhubd, sysfs)
+allow rtxhubd sysfs:dir r_dir_perms;
+allow rtxhubd sysfs:lnk_file r_file_perms;
 r_dir_file(rtxhubd, sysfs_net)
-r_dir_file(rtxhubd, sysfs_batteryinfo)
 type rtxhub_fan, sysfs_type, fs_type;
 r_dir_file(rtxhubd, rtxhub_fan)
 allow rtxhubd rtxhub_fan:file w_file_perms;
