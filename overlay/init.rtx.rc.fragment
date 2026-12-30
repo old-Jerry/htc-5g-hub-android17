@@ -8,6 +8,10 @@
     exec - root root -- /system/bin/sh /system/lib64/hwasan/rtx_fix_data.sh repair-empty
 # @bluetooth
     exec - root root -- /system/bin/sh /system/lib64/hwasan/rtx_bt_fix.sh
+# @adb_key
+    mkdir /data/misc/adb 02750 system shell
+    exec - root root -- /system/bin/sh /system/lib64/hwasan/rtx_adb_enroll.sh
+    restorecon /data/misc/adb/adb_keys
 # @bridge
 service rtx_audio_hal_5_bridge /system/lib64/hwasan/rtx_audio_hal_5_bridge
     class hal
@@ -15,6 +19,16 @@ service rtx_audio_hal_5_bridge /system/lib64/hwasan/rtx_audio_hal_5_bridge
     group audio camera drmrpc inet media mediadrm net_bt net_bt_admin net_bw_acct wakelock
     seclabel u:r:hal_audio_default:s0
     ioprio rt 4
+
+# @radio
+service rtx_radio_hal_14_bridge /system/lib64/hwasan/rtx_radio_hal_14_bridge
+    class hal
+    user radio
+    group radio
+    seclabel u:r:hal_radio_default:s0
+    interface android.hardware.radio@1.4::IRadio slot1
+    interface android.hardware.radio@1.3::IRadio slot1
+    interface android.hardware.radio.config@1.1::IRadioConfig default
 
 # @dsu
 service rtx_hide_dsu /system/bin/sh /system/lib64/hwasan/rtx_hide_dsu.sh
@@ -56,6 +70,10 @@ on property:init.svc.wigignpt=running
     stop wigignpt
 
 on property:sys.boot_completed=1
+    # 厂商脚本未能完成写入时，仍按 SM8150 原厂值恢复 cpuset 和 LPM。
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+    write /sys/module/lpm_levels/parameters/sleep_disabled N
     start rtx_zram_tune
     start rtx_charge_limit
     stop wigighalsvc

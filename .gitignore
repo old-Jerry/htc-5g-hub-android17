@@ -35,6 +35,7 @@
 *dmesg*
 *busybox*
 rtx_audio_hal_5_bridge
+rtx_radio_hal_14_bridge
 libbluetooth_jni*
 mixer_paths_tavil_xb*.xml
 system_manifest*.xml

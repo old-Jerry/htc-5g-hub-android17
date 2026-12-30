@@ -8,3 +8,6 @@ persist.sys.usb.config=mtp,adb
 persist.vendor.usb.config=mtp,adb
 persist.vendor.wigig.enable=0
 persist.vendor.wigig.npt.enable=0
+persist.radio.multisim.config=ssss
+ro.telephony.default_network=9
+ril.subscription.types=NV,RUIM
