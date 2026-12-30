@@ -1,0 +1,7 @@
+<resources>
+    <bool name="config_supportAutoRotation">false</bool>
+    <bool name="config_allowAllRotations">false</bool>
+    <bool name="config_voice_capable">false</bool>
+    <bool name="config_sms_capable">true</bool>
+    <string name="config_ethernet_iface_regex" translatable="false">eth0</string>
+</resources>

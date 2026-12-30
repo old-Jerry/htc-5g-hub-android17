@@ -1,0 +1,26 @@
+# 应用只访问专属套接字，系统服务在另一域内执行操作。
+type rtxhub_app, domain, coredomain;
+app_domain(rtxhub_app)
+net_domain(rtxhub_app)
+priv_app_domain(rtxhub_app)
+type rtxhub_socket, file_type, coredomain_socket;
+type rtxhubd, domain, coredomain;
+type rtxhubd_exec, exec_type, system_file_type, file_type;
+type rtxhub_script_exec, exec_type, system_file_type, file_type;
+init_daemon_domain(rtxhubd)
+net_domain(rtxhubd)
+unix_socket_connect(rtxhub_app, rtxhub, rtxhubd)
+allow rtxhubd self:global_capability_class_set { net_admin net_raw };
+allow rtxhubd self:rawip_socket create_socket_perms;
+allow rtxhubd self:unix_stream_socket create_stream_socket_perms;
+allow rtxhubd self:netlink_route_socket { create_socket_perms nlmsg_read };
+allow rtxhubd shell_exec:file rx_file_perms;
+allow rtxhubd toolbox_exec:file rx_file_perms;
+allow rtxhubd rtxhub_script_exec:file r_file_perms;
+allow rtxhubd system_file:file { rx_file_perms lock };
+r_dir_file(rtxhubd, sysfs)
+r_dir_file(rtxhubd, sysfs_net)
+r_dir_file(rtxhubd, sysfs_batteryinfo)
+type rtxhub_fan, sysfs_type, fs_type;
+r_dir_file(rtxhubd, rtxhub_fan)
+allow rtxhubd rtxhub_fan:file w_file_perms;

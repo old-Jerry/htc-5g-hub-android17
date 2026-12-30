@@ -1,0 +1,1 @@
+/sys/devices/.*power_supply/battery/(charger_control|battery_charging_enabled) u:object_r:sysfs_batteryinfo:s0

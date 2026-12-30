@@ -1,0 +1,3 @@
+<resources>
+    <bool name="config_wifiSoftap5ghzSupported">true</bool>
+</resources>

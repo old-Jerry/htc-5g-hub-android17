@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<MediaCodecs>
+    <!-- 沿用原机对 Venus 的分辨率与码率约束，避免重复注册软件编解码器。 -->
+    <Include href="media_codecs_vendor.xml"/>
+</MediaCodecs>

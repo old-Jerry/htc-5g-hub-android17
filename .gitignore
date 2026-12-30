@@ -78,3 +78,6 @@ __pycache__/
 local.properties
 *.dylib
 *.exe
+
+# 设备树公开接口清单，原厂文件仍留在仓库外
+!lineage24/device/htc/rtx/vintf/manifest.xml

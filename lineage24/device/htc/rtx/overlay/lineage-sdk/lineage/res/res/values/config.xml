@@ -1,0 +1,6 @@
+<resources>
+    <bool name="config_chargingControlEnabled">true</bool>
+    <integer name="config_defaultChargingControlMode">3</integer>
+    <integer name="config_defaultChargingControlLimit">70</integer>
+    <integer name="config_chargingControlBatteryRechargeMargin">5</integer>
+</resources>

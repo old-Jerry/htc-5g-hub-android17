@@ -1,0 +1,1 @@
+genfscon sysfs /module/lpm_levels/parameters/sleep_disabled u:object_r:vendor_sysfs_rtx_sleep:s0

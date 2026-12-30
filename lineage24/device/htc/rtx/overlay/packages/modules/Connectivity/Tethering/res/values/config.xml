@@ -1,0 +1,11 @@
+<resources>
+    <!-- 硬件卸载默认由系统开启，BPF 与硬件接口分别管理。 -->
+    <bool name="config_tether_enable_bpf_offload">true</bool>
+    <bool name="config_tether_upstream_automatic">true</bool>
+    <integer name="config_tether_offload_poll_interval">5000</integer>
+    <string-array name="config_tether_wifi_regexs" translatable="false">
+        <item>wlan[0-9]+</item>
+        <item>ap[0-9]+</item>
+    </string-array>
+    <string-array name="config_tether_wigig_regexs" translatable="false"/>
+</resources>
