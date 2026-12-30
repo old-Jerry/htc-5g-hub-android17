@@ -14,18 +14,62 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 DEAD = re.compile(r"wigig|wil6210|msm_11ad_proxy|ssgqmigd|ssgtzd|wifidisplayhalservice|"
-                  r"vendor\.qti\.hardware\.scve\.|android\.hardware\.(?:audio@2\.0|"
-                  r"camera\.provider@2\.4-external|cas@1\.0|media\.omx@1\.0)-service", re.I)
+                  r"vendor\.qti\.hardware\.(?:scve\.|vibrator@1\.2-service)|android\.hardware\.(?:audio@2\.0|"
+                  r"camera\.provider@2\.4-external|cas@1\.0|configstore@1\.1|"
+                  r"light@2\.0|media\.omx@1\.0|memtrack@1\.0)-service", re.I)
 REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/android.hardware.fingerprint.xml",
+            "etc/permissions/android.hardware.ethernet.xml", "etc/permissions/android.hardware.location.gps.xml",
+            "etc/permissions/android.hardware.screen.landscape.xml", "etc/permissions/android.hardware.audio.output.xml",
             "etc/init/manifest_sku.rc", "etc/fs_config_dirs", "etc/fs_config_files",
             "etc/passwd", "etc/group", "build.prop", "default.prop", "etc/fstab.htc_rtx", "etc/fstab.qcom",
             "etc/init/hw/init.htc_rtx.rc", "etc/seccomp_policy/mediacodec.policy",
             "etc/audio_policy_configuration.xml", "etc/media_codecs.xml",
-            "bin/toybox_vendor", "bin/toolbox", "bin/grep", "bin/awk", "bin/sh", "bin/logwrapper", "bin/dumpsys"}
-# 这些接口由设备树声明，避免两个清单同时注册。
+            "bin/toybox_vendor", "bin/toolbox", "bin/grep", "bin/awk", "bin/sh", "bin/logwrapper", "bin/dumpsys",
+            "bin/hw/android.hardware.configstore@1.1-service", "bin/hw/android.hardware.light@2.0-service",
+            "bin/hw/android.hardware.memtrack@1.0-service", "bin/hw/vendor.qti.hardware.vibrator@1.2-service",
+            "lib64/hw/camera.qcom.so",
+            # 以下路径由 LineageOS 24.0 / AOSP Soong 原生模块直接构建安装，禁止与 PRODUCT_COPY_FILES 冲突：
+            "bin/cplay", "bin/hostapd_cli", "bin/hw/android.hardware.boot@1.0-service",
+            "bin/hw/android.hardware.drm@1.0-service", "bin/hw/android.hardware.graphics.composer@2.2-service",
+            "bin/hw/android.hardware.sensors@1.0-service", "bin/hw/android.hardware.thermal@1.0-service",
+            "bin/hw/android.hardware.usb@1.0-service", "bin/hw/hostapd", "bin/hw/wpa_supplicant",
+            "bin/vndservice", "bin/vndservicemanager", "etc/NOTICE.xml.gz",
+            "etc/init/android.hardware.boot@1.0-service.rc", "etc/init/android.hardware.drm@1.0-service.rc",
+            "etc/init/android.hardware.graphics.composer@2.2-service.rc",
+            "etc/init/android.hardware.sensors@1.0-service.rc", "etc/init/android.hardware.thermal@1.0-service.rc",
+            "etc/init/android.hardware.usb@1.0-service.rc", "etc/init/hostapd.android.rc",
+            "etc/init/vndservicemanager.rc", "etc/mkshrc", "etc/wifi/wpa_supplicant.conf",
+            "lib64/android.hidl.base@1.0.so", "lib64/camera.device@1.0-impl.so", "lib64/camera.device@3.2-impl.so",
+            "lib64/camera.device@3.3-impl.so", "lib64/camera.device@3.4-external-impl.so",
+            "lib64/camera.device@3.4-impl.so", "lib64/hw/android.hardware.audio.effect@2.0-impl.so",
+            "lib64/hw/android.hardware.audio.effect@4.0-impl.so", "lib64/hw/android.hardware.audio@2.0-impl.so",
+            "lib64/hw/android.hardware.audio@4.0-impl.so", "lib64/hw/android.hardware.boot@1.0-impl.so",
+            "lib64/hw/android.hardware.broadcastradio@1.0-impl.so",
+            "lib64/hw/android.hardware.camera.provider@2.4-impl.so", "lib64/hw/android.hardware.drm@1.0-impl.so",
+            "lib64/hw/android.hardware.renderscript@1.0-impl.so", "lib64/hw/android.hardware.sensors@1.0-impl.so",
+            "lib64/hw/android.hardware.thermal@1.0-impl.so", "lib64/hw/audio.primary.default.so",
+            "lib64/hw/audio.r_submix.default.so", "lib64/hw/audio.usb.default.so", "lib64/hw/gralloc.default.so",
+            "lib64/hw/local_time.default.so", "lib64/hw/power.default.so", "lib64/hw/vibrator.default.so",
+            "lib64/libalsautils.so", "lib64/libcld80211.so", "lib64/libdrm.so", "lib64/libeffects.so",
+            "lib64/libeffectsconfig.so", "lib64/libhwc2on1adapter.so", "lib64/libhwc2onfbadapter.so",
+            "lib64/libhwminijail.so", "lib64/libjson.so", "lib64/libkeystore-engine-wifi-hidl.so",
+            "lib64/libkeystore-wifi-hidl.so", "lib64/libnbaio_mono.so", "lib64/libnetfilter_conntrack.so",
+            "lib64/libnfnetlink.so", "lib64/libreference-ril.so", "lib64/libril.so", "lib64/librilutils.so",
+            "lib64/libtinycompress.so", "lib64/libtinyxml.so", "lib64/libwifi-hal-qcom.so", "lib64/libwifi-hal.so",
+            "lib64/libwpa_client.so", "lib64/mediacas/libclearkeycasplugin.so",
+            "lib64/mediadrm/libdrmclearkeyplugin.so", "lib64/soundfx/libaudiopreprocessing.so",
+            "lib64/soundfx/libbundlewrapper.so", "lib64/soundfx/libdownmix.so", "lib64/soundfx/libdynproc.so",
+            "lib64/soundfx/libeffectproxy.so", "lib64/soundfx/libldnhncr.so", "lib64/soundfx/libreverbwrapper.so",
+            "lib64/soundfx/libvisualizer.so", "lib64/vendor.qti.hardware.camera.device@1.0.so",
+            "lib64/vendor.qti.hardware.perf@1.0.so", "lib64/vendor.qti.hardware.wifi.hostapd@1.0.so",
+            "lib64/vendor.qti.hardware.wifi.supplicant@2.0.so", "lib64/vendor.qti.hardware.wifi@1.0.so"}
+# 这些接口由设备树或原生 AIDL 服务声明，避免两个清单同时注册或保留已废弃接口。
 OWNED = {"android.hardware." + s for s in (
-    "audio", "audio.effect", "camera.provider", "cas", "media.omx", "gnss",
-    "radio", "radio.config", "tetheroffload.config", "tetheroffload.control")}
+    "audio", "audio.effect", "camera.provider", "cas", "configstore", "light",
+    "media.omx", "memtrack", "gnss", "radio", "radio.config",
+    "tetheroffload.config", "tetheroffload.control", "vibrator",
+    "wifi.hostapd", "wifi.supplicant")} | {
+    "vendor.qti.hardware.wifi.hostapd", "vendor.qti.hardware.wifi.supplicant"}
 
 
 def elf(path):

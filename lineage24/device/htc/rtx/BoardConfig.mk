@@ -58,7 +58,15 @@ BOARD_PREBUILT_DTBOIMAGE := vendor/htc/rtx/kernel/dtbo.img
 AB_OTA_PARTITIONS += dtbo
 endif
 
-BOARD_USES_QCOM_HARDWARE := true
+# 保持原厂 64 位 LA.UM.7.1.r1 显示/视频/音频/IPA 硬件路由栈 ABI 一致，仅启用通用 WLAN/Bootctrl/Memtrack 命名空间。
+BOARD_USES_ADRENO := true
+PRODUCT_SOONG_NAMESPACES += \
+    hardware/qcom-caf/bootctrl \
+    hardware/qcom-caf/common/memtrack \
+    hardware/qcom-caf/wlan \
+    hardware/qcom-caf/wlan/qcwcn
+BOARD_AVB_SYSTEM_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD_AVB_VENDOR_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
 TARGET_USES_ION := true
 USE_CUSTOM_AUDIO_POLICY := 1
 BOARD_USES_ALSA_AUDIO := true
