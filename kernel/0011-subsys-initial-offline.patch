@@ -1,0 +1,12 @@
+diff --git a/drivers/soc/qcom/subsystem_restart.c b/drivers/soc/qcom/subsystem_restart.c
+--- a/drivers/soc/qcom/subsystem_restart.c
++++ b/drivers/soc/qcom/subsystem_restart.c
+@@ -2139,6 +2139,8 @@ struct subsys_device *subsys_register(struct subsys_desc *desc)
+ 	if (!subsys)
+ 		return ERR_PTR(-ENOMEM);
+ 
++	/* 零值为 OFFLINING；新注册且尚未启动的子系统应为 OFFLINE。 */
++	subsys->track.state = SUBSYS_OFFLINE;
+ 	subsys->desc = desc;
+ 	subsys->owner = desc->owner;
+ 	subsys->dev.parent = desc->dev;

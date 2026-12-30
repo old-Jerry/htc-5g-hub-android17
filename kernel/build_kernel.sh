@@ -6,14 +6,17 @@ port=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 inputs=${INPUTS:-/inputs}
 out=${OUTPUT:-/out}
 jobs=${JOBS:-2}
-case "${1:-build}" in build|check|full-check|full-kernel|full-build) mode=${1:-build};; *) echo 'usage: build_kernel.sh [check|build|full-check|full-kernel|full-build]' >&2; exit 2;; esac
+case "${1:-build}" in build|check|abi-plus|abi-plus-check|full-check|full-kernel|full-build) mode=${1:-build};; *) echo 'usage: build_kernel.sh [check|build|abi-plus-check|abi-plus|full-check|full-kernel|full-build]' >&2; exit 2;; esac
 export LC_ALL=C TZ=UTC KBUILD_BUILD_USER=android KBUILD_BUILD_HOST=builder
 export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Thu Jan 1 00:00:00 UTC 1970}" KBUILD_BUILD_VERSION=1
-if [ "${mode#full-}" != check ]; then
-    mkdir -p "$out"
-    [ -w "$out" ] || { echo "Output directory must be writable" >&2; exit 1; }
-    out=$(cd "$out" && pwd -P)
-fi
+case "$mode" in
+    *check) ;;
+    *)
+        mkdir -p "$out"
+        [ -w "$out" ] || { echo "Output directory must be writable" >&2; exit 1; }
+        out=$(cd "$out" && pwd -P)
+        ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src="$work/src"
@@ -40,7 +43,8 @@ for name in 0001-htc-step84.patch \
     0007-rtx-defconfig.patch \
     0008-max31760-quiet-log.patch \
     0009-hsphy-resume-power-fix.patch \
-    0010-cfg80211-bss-boottime-fix.patch; do
+    0010-cfg80211-bss-boottime-fix.patch \
+    0011-subsys-initial-offline.patch; do
     p="$port/$name"
     echo "Applying ${p##*/}"
     patch -s -p1 --batch --forward --fuzz=0 < "$p"
@@ -59,14 +63,15 @@ kmake() {
         CLANG_TRIPLE=aarch64-linux-gnu- DTC_EXT="$dtc/dtc" CONFIG_BUILD_ARM64_DT_OVERLAY=y "$@"
 }
 case "$mode" in
-    full-*)
+    full-*|abi-plus*)
         patch -s -p1 --batch --forward --fuzz=0 < "$port/full/router.patch"
         cp "$port/full/rtx.c" drivers/esoc/
         ;;
 esac
 kmake vendor/sm8150-perf_defconfig
 case "$mode" in
-    full-*) scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$port/full/router.config" ;;
+    full-*) cfg_frag="$port/full/router.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
+    abi-plus*) cfg_frag="$port/full/abi_plus.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
 esac
 kmake olddefconfig
 for symbol in BPF_JIT BPF_SYSCALL CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_CLS_ACT NET_SCH_INGRESS \
@@ -75,18 +80,18 @@ for symbol in BPF_JIT BPF_SYSCALL CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_CLS_ACT
 done
 grep -qx '# CONFIG_BPF_JIT_ALWAYS_ON is not set' "$obj/.config"
 case "$mode" in
-    full-*)
+    full-*|abi-plus*)
         while IFS= read -r line; do
             grep -Fqx "$line" "$obj/.config" || { echo "配置未生效：$line" >&2; exit 1; }
-        done < "$port/full/router.config"
+        done < "$cfg_frag"
         ;;
     *) verify 2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902 "$obj/.config" ;;
 esac
-[ "${mode#full-}" = check ] && exit 0
+case "$mode" in *check) exit 0 ;; esac
 kmake Image.lz4-dtb
 kmake modules
 case "$mode" in
-    full-*) . "$port/full/modules.sh" ;;
+    full-*|abi-plus*) . "$port/full/modules.sh" ;;
     *) verify 29139fe80f8d3afb1fb674147c9f8cc5068cb81d61dc5ba21fd4ae7e265784be "$obj/Module.symvers" ;;
 esac
 cp "$obj/arch/arm64/boot/Image" "$obj/arch/arm64/boot/Image.lz4-dtb" \

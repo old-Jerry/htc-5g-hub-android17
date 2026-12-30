@@ -133,16 +133,17 @@ class Offline(unittest.TestCase):
     def test_kernel_series(self):
         kernel = overlays.ROOT / "kernel"
         patches = sorted(p.name for p in kernel.glob("*.patch"))
-        self.assertEqual([p[:4] for p in patches], [f"{i:04}" for i in range(1, 11)])
+        self.assertEqual([p[:4] for p in patches], [f"{i:04}" for i in range(1, 12)])
         self.assertEqual(re.findall(r'\d{4}-[\w.-]+\.patch', (kernel / "build_kernel.sh").read_text()),
                          patches)
-        fan, phy, wifi = [(kernel / name).read_text() for name in patches[-3:]]
+        fan, phy, wifi, ssr = [(kernel / name).read_text() for name in patches[-4:]]
         self.assertIn("+\t\tdev_dbg(", fan)
         order = ["mutex_lock(", "msm_hsphy_enable_power(", "return ret;",
                  "msm_hsphy_enable_clocks(", "phy->suspended = false"]
         self.assertEqual(list(map(phy.index, order)), sorted(map(phy.index, order)))
         self.assertEqual(phy.count("mutex_unlock("), 2)
         self.assertEqual(wifi.count("+\ttmp.ts_boottime = ktime_get_boot_ns();"), 2)
+        self.assertIn("+\tsubsys->track.state = SUBSYS_OFFLINE;", ssr)
 
     def test_daily_services(self):
         for guard in (False, True):
