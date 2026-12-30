@@ -27,3 +27,39 @@ cc_binary {
     ],
     required: ["mediacodec.policy"],
 }
+
+// 单卡 64 位 Radio 1.4 与 RadioConfig 1.1 桥，保留原厂 qcrild 的 1.0-1.2 与 Config 1.0 入口。
+cc_binary {
+    name: "rtx_radio_hal_14_bridge",
+    vendor: true,
+    compile_multilib: "64",
+    relative_install_path: "hw",
+    init_rc: ["radio/rtx_radio_hal_14_bridge.rc"],
+    srcs: [
+        "radio/Helpers.cpp",
+        "radio/Radio.cpp",
+        "radio/RadioIndication.cpp",
+        "radio/RadioResponse.cpp",
+        "radio/RadioConfig.cpp",
+        "radio/service.cpp",
+    ],
+    cflags: [
+        "-Wno-unknown-warning-option",
+        "-Wno-error",
+    ],
+    shared_libs: [
+        "libbase",
+        "libcutils",
+        "libhidlbase",
+        "liblog",
+        "libutils",
+        "android.hardware.radio@1.0",
+        "android.hardware.radio@1.1",
+        "android.hardware.radio@1.2",
+        "android.hardware.radio@1.3",
+        "android.hardware.radio@1.4",
+        "android.hardware.radio.config@1.0",
+        "android.hardware.radio.config@1.1",
+        "android.hidl.safe_union@1.0",
+    ],
+}

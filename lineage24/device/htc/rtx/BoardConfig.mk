@@ -9,7 +9,6 @@ TARGET_CPU_VARIANT_RUNTIME := cortex-a76
 TARGET_CPU_ABI := arm64-v8a
 TARGET_SUPPORTS_32_BIT_APPS := false
 TARGET_SUPPORTS_64_BIT_APPS := true
-TARGET_USES_64_BIT_BINDER := true
 TARGET_SCREEN_DENSITY := 240
 
 # 保留原机固定分区和附带设备树的内核布局。
@@ -41,18 +40,34 @@ BOARD_MKBOOTIMG_ARGS += --tags_offset $(BOARD_KERNEL_TAGS_OFFSET) --second_offse
 BOARD_KERNEL_CMDLINE := androidboot.hardware=htc_rtx androidboot.memcg=1 lpm_levels.sleep_disabled=1
 BOARD_KERNEL_CMDLINE += video=vfb:640x400,bpp=32,memsize=3072000 service_locator.enable=1 swiotlb=2048
 BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware_mnt/image loop.max_part=7 androidboot.usbcontroller=a600000.dwc3
+BOARD_KERNEL_CMDLINE += dm_verity.prefetch_min_size=0 module_blacklist=wil6210
+ifneq ($(RTX_DISABLE_SDX50M),)
+BOARD_KERNEL_CMDLINE += rtx.disable_sdx50m=1
+endif
 BOARD_KERNEL_IMAGE_NAME := Image.lz4-dtb
-TARGET_KERNEL_SOURCE := kernel/htc/rtx
-TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
+TARGET_KERNEL_VERSION := 4.14
 ifneq ($(wildcard vendor/htc/rtx/kernel/Image.lz4-dtb),)
 TARGET_PREBUILT_KERNEL := vendor/htc/rtx/kernel/Image.lz4-dtb
+TARGET_FORCE_PREBUILT_KERNEL := true
+else
+TARGET_KERNEL_SOURCE := kernel/htc/rtx
+TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
 endif
 ifneq ($(wildcard vendor/htc/rtx/kernel/dtbo.img),)
 BOARD_PREBUILT_DTBOIMAGE := vendor/htc/rtx/kernel/dtbo.img
 AB_OTA_PARTITIONS += dtbo
 endif
 
-BOARD_USES_QCOM_HARDWARE := true
+# 保持原厂 64 位 LA.UM.7.1.r1 显示/视频/音频/IPA 硬件路由栈 ABI 一致，仅启用通用 WLAN/Bootctrl/Memtrack 命名空间。
+BOARD_USES_ADRENO := true
+TARGET_USES_HARDWARE_QCOM_WLAN := false
+PRODUCT_SOONG_NAMESPACES += \
+    hardware/qcom-caf/bootctrl \
+    hardware/qcom-caf/common/memtrack \
+    hardware/qcom-caf/wlan \
+    hardware/qcom-caf/wlan/qcwcn
+BOARD_AVB_SYSTEM_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
+BOARD_AVB_VENDOR_ADD_HASHTREE_FOOTER_ARGS += --hash_algorithm sha256
 TARGET_USES_ION := true
 USE_CUSTOM_AUDIO_POLICY := 1
 BOARD_USES_ALSA_AUDIO := true
@@ -70,7 +85,8 @@ DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/vintf/manifest.xml
 DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
 DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += hardware/qcom-caf/common/vendor_framework_compatibility_matrix.xml
 DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += $(DEVICE_PATH)/vintf/framework_compatibility_matrix.xml
-# 只在存在匹配实现时向服务管理器发布可选接口。
+# 默认启用单卡 HIDL Radio 1.4 / RadioConfig 1.1 桥，也可通过 RTX_RADIO_BRIDGE:= 关闭。
+RTX_RADIO_BRIDGE ?= rtx_radio_hal_14_bridge
 ifneq ($(RTX_RADIO_BRIDGE),)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vintf/radio.xml
 endif

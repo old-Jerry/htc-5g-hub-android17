@@ -2,7 +2,13 @@
 # 仅在外部目录生成本机产物，重复执行时复核已有目录。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-private="${1:-$root/../../rtx-private}"
+if [[ -n "${1:-}" ]]; then
+    private="$1"
+elif [[ -d "$root/../rtx-private" ]]; then
+    private="$root/../rtx-private"
+else
+    private="$root/../../rtx-private"
+fi
 source "$private/env.sh"
 cd "$root"
 dest="${2:-$OUT}"

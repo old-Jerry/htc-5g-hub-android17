@@ -14,17 +14,67 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 DEAD = re.compile(r"wigig|wil6210|msm_11ad_proxy|ssgqmigd|ssgtzd|wifidisplayhalservice|"
-                  r"vendor\.qti\.hardware\.scve\.|android\.hardware\.(?:audio@2\.0|"
-                  r"camera\.provider@2\.4-external|cas@1\.0|media\.omx@1\.0)-service", re.I)
+                  r"vendor\.qti\.hardware\.(?:scve\.|vibrator@1\.2-service)|android\.hardware\.(?:audio@2\.0|"
+                  r"camera\.provider@2\.4-external|cas@1\.0|configstore@1\.1|"
+                  r"light@2\.0|media\.omx@1\.0|memtrack@1\.0)-service", re.I)
 REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/android.hardware.fingerprint.xml",
+            "etc/permissions/android.hardware.ethernet.xml", "etc/permissions/android.hardware.location.gps.xml",
+            "etc/permissions/android.hardware.screen.landscape.xml", "etc/permissions/android.hardware.audio.output.xml",
             "etc/init/manifest_sku.rc", "etc/fs_config_dirs", "etc/fs_config_files",
             "etc/passwd", "etc/group", "build.prop", "default.prop", "etc/fstab.htc_rtx", "etc/fstab.qcom",
             "etc/init/hw/init.htc_rtx.rc", "etc/seccomp_policy/mediacodec.policy",
-            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml"}
-# 这些接口由设备树声明，避免两个清单同时注册。
+            "etc/audio_policy_configuration.xml", "etc/media_codecs.xml",
+            "bin/toybox_vendor", "bin/toolbox", "bin/grep", "bin/awk", "bin/sh", "bin/logwrapper", "bin/dumpsys",
+            "bin/hw/android.hardware.configstore@1.1-service", "bin/hw/android.hardware.light@2.0-service",
+            "bin/hw/android.hardware.memtrack@1.0-service", "bin/hw/vendor.qti.hardware.vibrator@1.2-service",
+            "lib64/hw/camera.qcom.so",
+            # 以下路径由 LineageOS 24.0 / AOSP Soong 原生模块直接构建安装，禁止与 PRODUCT_COPY_FILES 冲突：
+            "bin/cplay", "bin/hostapd_cli", "bin/hw/android.hardware.boot@1.0-service",
+            "bin/hw/android.hardware.drm@1.0-service", "bin/hw/android.hardware.graphics.composer@2.2-service",
+            "bin/hw/android.hardware.sensors@1.0-service", "bin/hw/android.hardware.thermal@1.0-service",
+            "bin/hw/android.hardware.usb@1.0-service", "bin/hw/hostapd", "bin/hw/wpa_supplicant",
+            "bin/vndservice", "bin/vndservicemanager", "etc/NOTICE.xml.gz",
+            "etc/init/android.hardware.boot@1.0-service.rc", "etc/init/android.hardware.drm@1.0-service.rc",
+            "etc/init/android.hardware.graphics.composer@2.2-service.rc",
+            "etc/init/android.hardware.sensors@1.0-service.rc", "etc/init/android.hardware.thermal@1.0-service.rc",
+            "etc/init/android.hardware.usb@1.0-service.rc", "etc/init/hostapd.android.rc",
+            "etc/init/vndservicemanager.rc", "etc/mkshrc", "etc/wifi/wpa_supplicant.conf",
+            "lib64/android.hidl.base@1.0.so", "lib64/camera.device@1.0-impl.so", "lib64/camera.device@3.2-impl.so",
+            "lib64/camera.device@3.3-impl.so", "lib64/camera.device@3.4-external-impl.so",
+            "lib64/camera.device@3.4-impl.so", "lib64/hw/android.hardware.audio.effect@2.0-impl.so",
+            "lib64/hw/android.hardware.audio.effect@4.0-impl.so", "lib64/hw/android.hardware.audio@2.0-impl.so",
+            "lib64/hw/android.hardware.audio@4.0-impl.so", "lib64/hw/android.hardware.boot@1.0-impl.so",
+            "lib64/hw/android.hardware.broadcastradio@1.0-impl.so",
+            "lib64/hw/android.hardware.camera.provider@2.4-impl.so", "lib64/hw/android.hardware.drm@1.0-impl.so",
+            "lib64/hw/android.hardware.renderscript@1.0-impl.so", "lib64/hw/android.hardware.sensors@1.0-impl.so",
+            "lib64/hw/android.hardware.thermal@1.0-impl.so", "lib64/hw/audio.primary.default.so",
+            "lib64/hw/audio.r_submix.default.so", "lib64/hw/audio.usb.default.so", "lib64/hw/gralloc.default.so",
+            "lib64/hw/local_time.default.so", "lib64/hw/power.default.so", "lib64/hw/vibrator.default.so",
+            "lib64/libalsautils.so", "lib64/libcld80211.so", "lib64/libdrm.so", "lib64/libeffects.so",
+            "lib64/libeffectsconfig.so", "lib64/libhwc2on1adapter.so", "lib64/libhwc2onfbadapter.so",
+            "lib64/libhwminijail.so", "lib64/libjson.so", "lib64/libkeystore-engine-wifi-hidl.so",
+            "lib64/libkeystore-wifi-hidl.so", "lib64/libnbaio_mono.so", "lib64/libnetfilter_conntrack.so",
+            "lib64/libnfnetlink.so", "lib64/libreference-ril.so", "lib64/libril.so", "lib64/librilutils.so",
+            "lib64/libtinycompress.so", "lib64/libtinyxml.so", "lib64/libwifi-hal-qcom.so", "lib64/libwifi-hal.so",
+            "lib64/libwpa_client.so", "lib64/mediacas/libclearkeycasplugin.so",
+            "lib64/mediadrm/libdrmclearkeyplugin.so", "lib64/soundfx/libaudiopreprocessing.so",
+            "lib64/soundfx/libbundlewrapper.so", "lib64/soundfx/libdownmix.so", "lib64/soundfx/libdynproc.so",
+            "lib64/soundfx/libeffectproxy.so", "lib64/soundfx/libldnhncr.so", "lib64/soundfx/libreverbwrapper.so",
+            "lib64/soundfx/libvisualizer.so", "lib64/vendor.display.config@1.0.so",
+            "lib64/vendor.display.config@1.1.so", "lib64/vendor.display.config@1.2.so",
+            "lib64/vendor.display.config@1.3.so", "lib64/vendor.display.config@1.4.so",
+            "lib64/vendor.display.config@1.5.so", "lib64/vendor.display.config@1.6.so",
+            "lib64/vendor.display.config@1.7.so", "lib64/vendor.display.config@1.8.so",
+            "lib64/vendor.qti.hardware.camera.device@1.0.so",
+            "lib64/vendor.qti.hardware.perf@1.0.so", "lib64/vendor.qti.hardware.wifi.hostapd@1.0.so",
+            "lib64/vendor.qti.hardware.wifi.supplicant@2.0.so", "lib64/vendor.qti.hardware.wifi@1.0.so"}
+# 这些接口由设备树或原生 AIDL 服务声明，避免两个清单同时注册或保留已废弃接口。
 OWNED = {"android.hardware." + s for s in (
-    "audio", "audio.effect", "camera.provider", "cas", "media.omx", "gnss",
-    "tetheroffload.config", "tetheroffload.control")}
+    "audio", "audio.effect", "camera.provider", "cas", "configstore", "light",
+    "media.omx", "memtrack", "gnss", "radio", "radio.config",
+    "tetheroffload.config", "tetheroffload.control", "usb", "vibrator",
+    "wifi.hostapd", "wifi.supplicant")} | {
+    "vendor.qti.hardware.wifi.hostapd", "vendor.qti.hardware.wifi.supplicant"}
 
 
 def elf(path):
@@ -74,6 +124,7 @@ def data_payload(rel):
 def generate(root, paths, packed):
     bp = ["// 此文件由提取器生成，禁止手工修改。\n"]
     packages = []
+    copy_files = []
     if packed:
         (root / "unpack.py").write_text(
             'import gzip, pathlib, sys\n'
@@ -83,28 +134,54 @@ def generate(root, paths, packed):
         p = Path(rel)
         # 旧版策略、预优化包及整机配置只保留作比对，不覆盖新构建产物。
         if rel in REPLACED or rel.startswith(("etc/permissions/android.hardware.camera.", "app/",
-                                              "overlay/", "etc/selinux/", "etc/vintf/")):
+                                              "overlay/", "etc/selinux/", "etc/vintf/", "rfs/")):
+            continue
+        if rel.startswith("bin/") and paths[rel] in ("toybox_vendor", "toolbox", "grep"):
             continue
         name = "rtx_blob_" + hashlib.sha256(rel.encode()).hexdigest()[:20]
-        packages.append(name)
-        common = f'name: "{name}", vendor: true,'
-        if paths[rel] is not None:
-            bp.append(f'install_symlink {{ {common} installed_location: "{rel}", '
-                      f'symlink_target: {json.dumps(paths[rel])}, }}')
+        if paths[rel] is not None or rel.endswith("/rtx_mount"):
+            target = paths[rel] if paths[rel] is not None else ".empty"
+            packages.append(name)
+            bp.append(f'install_symlink {{ name: "{name}", soc_specific: true, '
+                      f'installed_location: "{rel}", symlink_target: {json.dumps(target)}, }}')
+            continue
+        if rel not in packed:
+            copy_files.append(f"    vendor/htc/rtx/proprietary/{rel}:$(TARGET_COPY_OUT_VENDOR)/{rel}")
             continue
         src = "proprietary/" + rel
-        if rel in packed:
-            bp.append(f'genrule {{ name: "{name}_raw", tools: ["rtx_unpack"], '
-                      f'srcs: ["{src}.gz"], out: ["{p.name}"], '
-                      'cmd: "$(location rtx_unpack) $(in) $(out)", }')
-            src = ":" + name + "_raw"
-        bp.append(f'prebuilt_any {{ {common} src: "{src}", filename: "{p.name}", '
-                  f'relative_install_path: "{p.parent}", }}')
+        bp.append(f'genrule {{ name: "{name}_raw", tools: ["rtx_unpack"], '
+                  f'srcs: ["{src}.gz"], out: ["{p.name}"], '
+                  'cmd: "$(location rtx_unpack) $(in) $(out)", }')
+        if rel.startswith("firmware/"):
+            sub = p.parent.relative_to("firmware").as_posix()
+            sub_prop = f' sub_dir: "{sub}",' if sub != "." else ""
+            packages.append(name)
+            bp.append(f'prebuilt_firmware {{ name: "{name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}",{sub_prop} }}')
+        elif rel.startswith("etc/"):
+            sub = p.parent.relative_to("etc").as_posix()
+            sub_prop = f' sub_dir: "{sub}",' if sub != "." else ""
+            packages.append(name)
+            bp.append(f'prebuilt_etc {{ name: "{name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}",{sub_prop} }}')
+        else:
+            fw_name = "rtx_blob_" + hashlib.sha256((rel + ":fw").encode()).hexdigest()[:20]
+            sub = "_rtx_payload/" + p.parent.as_posix()
+            packages.extend([fw_name, name])
+            bp.append(f'prebuilt_firmware {{ name: "{fw_name}", soc_specific: true, '
+                      f'src: ":{name}_raw", filename: "{p.name}", sub_dir: "{sub}", }}')
+            bp.append(f'install_symlink {{ name: "{name}", soc_specific: true, '
+                      f'installed_location: "{rel}", symlink_target: "/vendor/firmware/{sub}/{p.name}", }}')
     (root / "Android.bp").write_text("\n".join(bp) + "\n")
-    (root / "rtx-vendor.mk").write_text("# 由提取器生成，安装原厂文件与链接。\n" +
-        "".join(f"PRODUCT_PACKAGES += {n}\n" for n in packages))
+    mk_lines = ["# 由提取器生成，安装原厂文件与链接。"]
+    mk_lines.extend(f"PRODUCT_PACKAGES += {n}" for n in packages)
+    if copy_files:
+        mk_lines.append("PRODUCT_COPY_FILES += \\")
+        mk_lines.append(" \\\n".join(copy_files))
+    (root / "rtx-vendor.mk").write_text("\n".join(mk_lines) + "\n")
     (root / "BoardConfigVendor.mk").write_text(
-        "# 保留未被设备树替代的原厂接口。\n" +
+        "# 保留未被设备树替代的原厂接口，允许直接复制已审计的原厂 64 位 ELF。\n"
+        "BUILD_BROKEN_ELF_PREBUILT_PRODUCT_COPY_FILES := true\n" +
         ("DEVICE_MANIFEST_FILE += vendor/htc/rtx/proprietary/etc/vintf/manifest.xml\n"
          if "etc/vintf/manifest.xml" in paths else ""))
 
