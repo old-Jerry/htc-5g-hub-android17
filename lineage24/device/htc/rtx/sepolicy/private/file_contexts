@@ -1,0 +1,3 @@
+/system/bin/rtxhubd       u:object_r:rtxhubd_exec:s0
+/system/bin/rtx-hub       u:object_r:rtxhub_script_exec:s0
+/dev/socket/rtxhub        u:object_r:rtxhub_socket:s0

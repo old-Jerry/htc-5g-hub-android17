@@ -1,0 +1,6 @@
+service rtxhubd /system/bin/rtxhubd
+    class late_start
+    user root
+    group root inet
+    capabilities NET_ADMIN NET_RAW
+    socket rtxhub stream 0666 root root

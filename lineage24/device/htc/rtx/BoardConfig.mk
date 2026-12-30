@@ -1,0 +1,80 @@
+DEVICE_PATH := device/htc/rtx
+TARGET_BOARD_PLATFORM := msmnile
+TARGET_BOOTLOADER_BOARD_NAME := htc_rtx
+TARGET_NO_BOOTLOADER := true
+TARGET_ARCH := arm64
+TARGET_ARCH_VARIANT := armv8-2a
+TARGET_CPU_VARIANT := generic
+TARGET_CPU_VARIANT_RUNTIME := cortex-a76
+TARGET_CPU_ABI := arm64-v8a
+TARGET_SUPPORTS_32_BIT_APPS := false
+TARGET_SUPPORTS_64_BIT_APPS := true
+TARGET_USES_64_BIT_BINDER := true
+TARGET_SCREEN_DENSITY := 240
+
+# 保留原机固定分区和附带设备树的内核布局。
+AB_OTA_UPDATER := true
+AB_OTA_PARTITIONS := boot system vendor vbmeta
+BOARD_AVB_ENABLE := true
+BOARD_USES_METADATA_PARTITION := true
+BOARD_BOOTIMAGE_PARTITION_SIZE := 100663296
+BOARD_DTBOIMG_PARTITION_SIZE := 25165824
+BOARD_SYSTEMIMAGE_PARTITION_SIZE := 3938451456
+BOARD_VENDORIMAGE_PARTITION_SIZE := 1073741824
+BOARD_USERDATAIMAGE_PARTITION_SIZE := 19990052864
+BOARD_FLASH_BLOCK_SIZE := 262144
+BOARD_SYSTEMIMAGE_FILE_SYSTEM_TYPE := ext4
+BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
+TARGET_USERIMAGES_USE_EXT4 := true
+TARGET_COPY_OUT_VENDOR := vendor
+BOARD_USES_RECOVERY_AS_BOOT := true
+TARGET_RECOVERY_FSTAB := $(DEVICE_PATH)/rootdir/etc/fstab.htc_rtx
+BOARD_BOOT_HEADER_VERSION := 1
+BOARD_KERNEL_BASE := 0x00000000
+BOARD_KERNEL_PAGESIZE := 4096
+BOARD_KERNEL_OFFSET := 0x00008000
+BOARD_RAMDISK_OFFSET := 0x02000000
+BOARD_KERNEL_TAGS_OFFSET := 0x01e00000
+BOARD_MKBOOTIMG_ARGS := --header_version $(BOARD_BOOT_HEADER_VERSION) --board boot:0
+BOARD_MKBOOTIMG_ARGS += --kernel_offset $(BOARD_KERNEL_OFFSET) --ramdisk_offset $(BOARD_RAMDISK_OFFSET)
+BOARD_MKBOOTIMG_ARGS += --tags_offset $(BOARD_KERNEL_TAGS_OFFSET) --second_offset 0x00f00000
+BOARD_KERNEL_CMDLINE := androidboot.hardware=htc_rtx androidboot.memcg=1 lpm_levels.sleep_disabled=1
+BOARD_KERNEL_CMDLINE += video=vfb:640x400,bpp=32,memsize=3072000 service_locator.enable=1 swiotlb=2048
+BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware_mnt/image loop.max_part=7 androidboot.usbcontroller=a600000.dwc3
+BOARD_KERNEL_IMAGE_NAME := Image.lz4-dtb
+TARGET_KERNEL_SOURCE := kernel/htc/rtx
+TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
+ifneq ($(wildcard vendor/htc/rtx/kernel/Image.lz4-dtb),)
+TARGET_PREBUILT_KERNEL := vendor/htc/rtx/kernel/Image.lz4-dtb
+endif
+ifneq ($(wildcard vendor/htc/rtx/kernel/dtbo.img),)
+BOARD_PREBUILT_DTBOIMAGE := vendor/htc/rtx/kernel/dtbo.img
+AB_OTA_PARTITIONS += dtbo
+endif
+
+BOARD_USES_QCOM_HARDWARE := true
+TARGET_USES_ION := true
+USE_CUSTOM_AUDIO_POLICY := 1
+BOARD_USES_ALSA_AUDIO := true
+BOARD_HAS_QCOM_WLAN := true
+BOARD_WLAN_DEVICE := qcwcn
+BOARD_WPA_SUPPLICANT_DRIVER := NL80211
+BOARD_HOSTAPD_DRIVER := NL80211
+WPA_SUPPLICANT_VERSION := VER_0_8_X
+TARGET_FS_CONFIG_GEN += $(DEVICE_PATH)/config.fs
+include device/lineage/sepolicy/libion/sepolicy.mk
+include device/qcom/sepolicy_vndr/SEPolicy.mk
+BOARD_VENDOR_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/vendor
+SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(DEVICE_PATH)/sepolicy/private
+DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/vintf/manifest.xml
+DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
+DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += hardware/qcom-caf/common/vendor_framework_compatibility_matrix.xml
+DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += $(DEVICE_PATH)/vintf/framework_compatibility_matrix.xml
+# 只在存在匹配实现时向服务管理器发布可选接口。
+ifneq ($(RTX_RADIO_BRIDGE),)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vintf/radio.xml
+endif
+ifneq ($(RTX_C2_SERVICE),)
+DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vintf/codec2.xml
+endif
+include vendor/htc/rtx/BoardConfigVendor.mk

@@ -1,0 +1,36 @@
+import /vendor/etc/init/hw/init.qcom.rc
+import /vendor/etc/init/hw/init.htc.common.rc
+import /vendor/etc/init/hw/init.htc.usb.configfs.rc
+
+on init
+    setprop sys.usb.controller a600000.dwc3
+    setprop sys.usb.ffs.aio_compat true
+
+on boot
+    chown system system /sys/class/power_supply/battery/charger_control
+    chmod 0660 /sys/class/power_supply/battery/charger_control
+    chown root system /sys/class/htc_fan/max31760/power_control
+    chown root system /sys/class/htc_fan/max31760/pwm_control
+    chown root system /sys/class/htc_fan/max31760/control_mode
+    chown root system /sys/class/htc_fan/max31760/thermal_flag
+    chown media audio /sys/class/htc_fan/max31760/sound_trigger_flag
+    chown system graphics /sys/class/htc_display/ddic_color_mode_ctrl
+    chown system graphics /sys/class/leds/lcd-backlight/brightness
+    chmod 0660 /sys/class/leds/lcd-backlight/brightness
+
+# 即使原厂后处理脚本未完成也能释放休眠限制。完成后再收敛后台核组。
+on property:sys.boot_completed=1
+    write /sys/module/lpm_levels/parameters/sleep_disabled 0
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+
+on property:init.svc.vendor.htc-post-boot=stopped && property:sys.boot_completed=1
+    write /sys/module/lpm_levels/parameters/sleep_disabled 0
+    write /dev/cpuset/background/cpus 0-3
+    write /dev/cpuset/system-background/cpus 0-3
+
+service vendor.gnss-1-1 /vendor/bin/hw/android.hardware.gnss@1.1-service-qti
+    class hal
+    user gps
+    group system gps radio inet wakelock
+    capabilities BLOCK_SUSPEND

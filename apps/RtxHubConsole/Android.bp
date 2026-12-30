@@ -1,0 +1,10 @@
+android_app {
+    name: "RtxHubConsole",
+    srcs: ["src/**/*.java"],
+    sdk_version: "current",
+    min_sdk_version: "37",
+    certificate: "platform",
+    privileged: true,
+    system_ext_specific: true,
+    optimize: { enabled: false },
+}

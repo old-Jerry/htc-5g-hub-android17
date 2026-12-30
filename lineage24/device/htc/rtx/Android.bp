@@ -1,0 +1,29 @@
+cc_binary {
+    name: "rtxhubd",
+    srcs: ["hub/rtxhubd.cpp"],
+    init_rc: ["hub/rtxhubd.rc"],
+    compile_multilib: "64",
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+}
+
+sh_binary {
+    name: "rtx-hub",
+    src: "hub/rtx-hub.sh",
+}
+
+// 上游同名服务固定为 32 位，沿用原安装名及策略标签。
+cc_binary {
+    name: "rtx.media.omx64",
+    stem: "android.hardware.media.omx@1.0-service",
+    vendor: true,
+    compile_multilib: "64",
+    relative_install_path: "hw",
+    srcs: ["configs/media/omx64.cpp"],
+    init_rc: ["configs/media/omx64.rc"],
+    shared_libs: [
+        "libbinder", "libutils", "liblog", "libbase", "libavservices_minijail",
+        "libcutils", "libhidlbase", "libstagefright_omx", "libstagefright_xmlparser",
+        "android.hardware.media.omx@1.0", "android.hidl.memory@1.0",
+    ],
+    required: ["mediacodec.policy"],
+}
