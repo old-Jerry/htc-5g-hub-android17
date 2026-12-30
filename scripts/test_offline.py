@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Synthetic host tests. No phone, flash utility, image or proprietary fixture needed."""
+import base64
 import contextlib
 import gzip
 import hashlib
@@ -21,6 +22,9 @@ sys.dont_write_bytecode = True
 import build_boot_img as boot
 import overlays
 from overlays import patch_bt_scs, patch_mixer_xb
+sys.path.insert(0, str(overlays.ROOT / "radio-bridge"))
+import audit_wire
+import verify_elf
 
 INIT = b"""on early-init
     start example
@@ -28,6 +32,8 @@ on post-fs
     start another
 on late-fs
 on post-fs-data
+    mkdir /data/misc 01771 system misc encryption=Require
+    load_persist_props
     init_user0
 on zygote-start
     wait_for_prop odsign.verification.done 1
@@ -36,6 +42,7 @@ on zygote-start
 MIX = (b'<mixer><path name="other"><ctl name="DEC7 Volume" value="100"/></path>'
        b'<path name="handset-mic"><path name="dmic6"/>'
        b'<ctl name="DEC7 Volume" value="100"/></path></mixer>')
+ADB_KEY = base64.b64encode(struct.pack("<I", 64) + bytes(516) + struct.pack("<I", 65537))
 
 
 class Offline(unittest.TestCase):
@@ -105,6 +112,25 @@ class Offline(unittest.TestCase):
         self.assertEqual(len(image), 3 * 4096)
         hdr, recovered = boot.template(image)
         self.assertIn(b"dm_verity.prefetch_min_size=0", hdr)
+        self.assertIn(b"module_blacklist=wil6210", hdr)
+        self.assertNotIn(b"msm_11ad_proxy", hdr)
+        rebuilt, _ = boot.template(boot.pack(hdr, kernel, b"ramdisk"))
+        self.assertEqual(rebuilt.count(b"module_blacklist="), 1)
+        for command, expected in (
+            (b"test module_blacklist=existing", b"module_blacklist=existing,wil6210"),
+            (b"test module_blacklist=existing,wil6210", b"module_blacklist=existing,wil6210"),
+            (b"test module_blacklist=one module_blacklist=two", None),
+            (b"test module_blacklist=", None),
+            (b"test module_blacklist=msm_11ad_proxy", None),
+        ):
+            candidate_header = bytearray(header)
+            candidate_header[64:576] = command.ljust(512, b"\0")
+            candidate = boot.pack(candidate_header, kernel, b"ramdisk")
+            if expected:
+                self.assertIn(expected, boot.template(candidate)[0])
+            else:
+                with self.assertRaises(ValueError):
+                    boot.template(candidate)
         self.assertEqual(recovered, trees)
         legacy_id = hashlib.sha1(kernel + struct.pack("<I", len(kernel)) +
                                  b"ramdisk" + struct.pack("<I", 7) + bytes(8)).digest()
@@ -125,16 +151,17 @@ class Offline(unittest.TestCase):
     def test_kernel_series(self):
         kernel = overlays.ROOT / "kernel"
         patches = sorted(p.name for p in kernel.glob("*.patch"))
-        self.assertEqual([p[:4] for p in patches], [f"{i:04}" for i in range(1, 11)])
+        self.assertEqual([p[:4] for p in patches], [f"{i:04}" for i in range(1, 12)])
         self.assertEqual(re.findall(r'\d{4}-[\w.-]+\.patch', (kernel / "build_kernel.sh").read_text()),
                          patches)
-        fan, phy, wifi = [(kernel / name).read_text() for name in patches[-3:]]
+        fan, phy, wifi, ssr = [(kernel / name).read_text() for name in patches[-4:]]
         self.assertIn("+\t\tdev_dbg(", fan)
         order = ["mutex_lock(", "msm_hsphy_enable_power(", "return ret;",
                  "msm_hsphy_enable_clocks(", "phy->suspended = false"]
         self.assertEqual(list(map(phy.index, order)), sorted(map(phy.index, order)))
         self.assertEqual(phy.count("mutex_unlock("), 2)
         self.assertEqual(wifi.count("+\ttmp.ts_boottime = ktime_get_boot_ns();"), 2)
+        self.assertIn("+\tsubsys->track.state = SUBSYS_OFFLINE;", ssr)
 
     def test_daily_services(self):
         for guard in (False, True):
@@ -150,6 +177,10 @@ class Offline(unittest.TestCase):
                     self.assertIn("on property:sys.boot_completed=1",
                                   rc.split(f"start {name}\n")[0].split("\n\n")[-1])
             self.assertEqual(set(re.findall(r"^ +stop (\S+)", rc, re.M)), {"wigighalsvc", "wigignpt"})
+            power = rc.split("write /sys/module/lpm_levels/parameters/sleep_disabled N")[0].split("\n\n")[-1]
+            self.assertTrue(power.startswith("on property:sys.boot_completed=1\n"))
+            self.assertIn("write /dev/cpuset/background/cpus 0-3\n", power)
+            self.assertIn("write /dev/cpuset/system-background/cpus 0-3\n", power)
             for key in ("persist.vendor.wigig.enable", "persist.vendor.wigig.npt.enable"):
                 self.assertIn(f"on property:{key}=1", rc)
                 self.assertIn(f"setprop {key} 0", rc)
@@ -168,6 +199,7 @@ class Offline(unittest.TestCase):
                     (root / "system/system_ext/app").mkdir(parents=True, exist_ok=True)
                 args = SimpleNamespace(gsi=root, bt=root / "bt", mixer=root / "mixer", gain=8,
                                        keep_dsu_ui=False, repair_empty_data=False,
+                                       adb_pubkey_file=None,
                                        battery_guard_apk=root / "guard.apk" if guard else None,
                                        wifi_region_apk=root / "wifi.apk" if wifi else None)
                 with mock.patch.object(patch_bt_scs, "patch", return_value=b"stub"), \
@@ -179,6 +211,10 @@ class Offline(unittest.TestCase):
                 self.assertEqual("skipping system_ext/app" in output.getvalue(), not (guard or wifi))
                 self.assertIn(b"persist.vendor.wigig.enable=0", files["product_build.prop"])
                 self.assertIn(b"persist.vendor.wigig.npt.enable=0", files["product_build.prop"])
+                self.assertIn(b"persist.radio.multisim.config=ssss", files["product_build.prop"])
+                self.assertIn(b"ro.telephony.default_network=9", files["product_build.prop"])
+                self.assertIn(b"ril.subscription.types=NV,RUIM", files["product_build.prop"])
+                self.assertNotIn(b"ro.adb.secure", files["product_build.prop"])
                 rc = files["init.rc"].decode()
                 names = subprocess.check_output(["cpio", "-it"], stderr=subprocess.PIPE,
                                                 input=gzip.decompress(boot.newc(files))).decode().splitlines()
@@ -204,10 +240,84 @@ class Offline(unittest.TestCase):
                                   rc.split("service rtx_wifi_region_grant ")[1].split("\n\n")[0])
 
     def test_shared_app_limit(self):
-        args = SimpleNamespace(gsi=Path("."), battery_guard_apk="a", wifi_region_apk="b")
+        args = SimpleNamespace(gsi=Path("."), battery_guard_apk="a", wifi_region_apk="b",
+                               adb_pubkey_file=None)
         with mock.patch.object(overlays, "companion_apk", side_effect=[bytes((4 << 20) - 1), b"x"]):
             with self.assertRaisesRegex(ValueError, "shared 4 MiB"):
                 overlays.prepare(args)
+
+    def test_adb_key_overlay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pub = root / "adbkey.pub"
+            for bad in (b"private key", b"YQ==", ADB_KEY + b"\n" + ADB_KEY, bytes(4097)):
+                pub.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    overlays.adb_public_key(pub)
+            pub.write_bytes(ADB_KEY + b" host@test\r\n")
+            for name, data in {"system/etc/init/hw/init.rc": INIT, "system/build.prop": b"a=b",
+                               "system/product/etc/build.prop": b"ro.adb.secure=0\n",
+                               "system/etc/vintf/manifest.xml": b'<manifest type="framework"> </manifest>',
+                               "mixer": MIX, "bt": b"stub"}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            args = SimpleNamespace(gsi=root, bt=root / "bt", mixer=root / "mixer", gain=8,
+                                   keep_dsu_ui=False, repair_empty_data=True, adb_pubkey_file=pub,
+                                   battery_guard_apk=None, wifi_region_apk=None)
+            with mock.patch.object(patch_bt_scs, "patch", return_value=b"stub"), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                files = overlays.prepare(args)
+            self.assertEqual(files["rtx_adb_host.pub"], ADB_KEY + b"\n")
+            self.assertIn(b"ro.adb.secure=1\n", files["product_build.prop"])
+            names = subprocess.check_output(["cpio", "-it"], input=gzip.decompress(boot.newc(files)),
+                                            stderr=subprocess.PIPE).splitlines()
+            self.assertIn(b"bin/rtx_adb_host.pub", names)
+            self.assertIn(b"bin/rtx_adb_enroll.sh", names)
+            order = [b"mkdir /data/misc ", b"mkdir /data/misc/adb ", b"rtx_adb_enroll.sh",
+                     b"restorecon /data/misc/adb/adb_keys", b"load_persist_props", b"init_user0"]
+            self.assertEqual(list(map(files["init.rc"].index, order)), sorted(map(files["init.rc"].index, order)))
+            with self.assertRaises(ValueError):
+                overlays.edit_init(INIT.replace(b"    load_persist_props\n", b""), adb_key=True)
+
+    def test_radio_abi_ids_and_tokens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "interface"
+            package = "android.hardware.radio.config"
+            path.write_text(f"""package {package};
+                @VintfStability interface IRadioConfig {{
+                    oneway void getSimSlotsStatus(in int serial);
+                    oneway void setSimSlotsMapping(in int serial, in SlotPortMapping[] slotMap);
+                }}
+            """)
+            methods, _ = audit_wire.read_interface(path, package, "IRadioConfig", binder=True)
+            self.assertEqual(methods["setSimSlotsMapping"],
+                             {"code": 2, "oneway": True, "token": package + ".IRadioConfig",
+                              "signature": "oneway void setSimSlotsMapping(in int serial, in SlotPortMapping[] slotMap)"})
+            path.write_text("""package android.hardware.radio@1.2;
+                interface IRadio extends @1.1::IRadio {
+                    oneway getIccCardStatus_1_2(int32_t serial);
+                    registerCallback(IRadioResponse response);
+                };""")
+            self.assertRaises(ValueError, audit_wire.read_interface, path, package, "IRadio", binder=False)
+            methods, _ = audit_wire.read_interface(path, "android.hardware.radio@1.2", "IRadio",
+                                                   binder=False, inherited=136)
+            self.assertEqual(methods["getIccCardStatus_1_2"]["code"], 137)
+            self.assertEqual(methods["registerCallback"]["token"], "android.hardware.radio@1.2::IRadio")
+            self.assertFalse(methods["registerCallback"]["oneway"])
+            self.assertEqual(audit_wire.java_transactions(
+                "static final int TRANSACTION_getInterfaceVersion = "
+                "(android.os.IBinder.FIRST_CALL_TRANSACTION + 16777214);"),
+                {"getInterfaceVersion": 0xFFFFFF})
+
+    def test_radio_manifest_and_probe_agree(self):
+        declared = list(audit_wire.declarations())
+        self.assertEqual(len(declared), 7)
+        self.assertEqual(len({package for package, _, _ in declared}), 7)
+        self.assertEqual({instance for _, _, instance in declared}, {"slot1", "default"})
+        probe = (audit_wire.HERE / "src/rtx_radio_abi_probe.cpp").read_text()
+        self.assertCountEqual(re.findall(r'"(android\.hardware\.radio\.[\w.]+/\w+)"', probe),
+                              (f"{package}.{interface}/{instance}" for package, interface, instance in declared))
+        self.assertNotIn(b"android.hardware.radio", overlays.merge_manifest(b'<manifest type="framework"></manifest>'))
 
     def test_incompatible_app_tree(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -268,6 +378,144 @@ class Offline(unittest.TestCase):
                     overlays.companion_apk(path, "RtxBatteryGuard")
 
 
+class RadioBridge(unittest.TestCase):
+    @staticmethod
+    def elf():
+        # 三个程序头分别描述指令、动态表和 Android 解释器。
+        buf = bytearray(512)
+        buf[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<HHIQQ", buf, 16, 3, 183, 1, 256, 64)
+        struct.pack_into("<HHH", buf, 52, 64, 56, 3)
+        interp = b"/system/bin/linker64\0"
+        for i, (kind, start, size) in enumerate(((1, 0, 512), (2, 264, 16), (3, 280, len(interp)))):
+            struct.pack_into("<II6Q", buf, 64 + 56 * i, kind, 5, start, start, 0, size, size, 8)
+        buf[280:280 + len(interp)] = interp
+        buf.extend(b"android.hardware.radio@1.4::IRadio\0android.hardware.radio.config@1.1::IRadioConfig\0")
+        return bytes(buf)
+
+    def test_radio_elf_rejects_wrong_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "bridge"
+            elf = self.elf()
+            path.write_bytes(elf)
+            self.assertEqual(boot.read_radio_bridge(path), elf)
+            for offset, value in ((4, 1), (5, 2), (16, 2), (18, 62), (25, 0), (54, 8),
+                                  (56, 255), (68, 4), (120, 0), (176, 0), (280, 0), (512, 0)):
+                with self.subTest(offset=offset):
+                    path.write_bytes(elf[:offset] + bytes([value]) + elf[offset + 1:])
+                    with self.assertRaises(ValueError):
+                        boot.read_radio_bridge(path)
+            for data in (elf[:36], elf[:270], elf + b"__ndk1", elf.replace(b"Config", b"Broken")):
+                path.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    boot.read_radio_bridge(path)
+
+    def test_check_overlays_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "radio"
+            path.write_bytes(self.elf())
+            argv = ["build_boot_img.py", "--check-overlays", "--gsi", tmp, "--mixer",
+                    str(root / "mixer"), "--bt", str(root / "bt")]
+            for name, data in {"system/etc/init/hw/init.rc": INIT, "system/build.prop": b"a=b",
+                               "system/product/etc/build.prop": b"a=b", "bt": b"bt", "mixer": MIX,
+                               "system/etc/vintf/manifest.xml": b'<manifest type="framework"></manifest>'}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes(data)
+            for enabled in (False, True):
+                option = ["--radio-bridge", str(path)] if enabled else []
+                with mock.patch.object(sys, "argv", argv + option), \
+                        mock.patch.object(patch_bt_scs, "patch", return_value=b"bt"), \
+                        contextlib.redirect_stdout(io.StringIO()) as output:
+                    boot.main()
+                self.assertEqual(overlays.RADIO_BRIDGE in output.getvalue(), enabled)
+            path.write_bytes(b"wrong")
+            with mock.patch.object(sys, "argv", argv + option), self.assertRaises(ValueError):
+                boot.main()
+
+    def test_executable_archive(self):
+        elf = self.elf()
+        archive = gzip.decompress(boot.newc({overlays.RADIO_BRIDGE: elf}))
+        name = b"bin/rtx_radio_hal_14_bridge\0"
+        pos = archive.index(name)
+        header = archive[pos - 110:pos]
+        self.assertEqual(header[:6], b"070701")
+        self.assertEqual(int(header[14:22], 16), 0o100755)
+        self.assertEqual(int(header[54:62], 16), len(elf))
+        start = (pos + len(name) + 3) & ~3
+        self.assertEqual(archive[start:start + len(elf)], elf)
+
+    def test_radio_manifest_and_init(self):
+        src = b'<manifest type="framework"><!-- keep --></manifest>'
+        self.assertNotIn(b"rtx_radio", overlays.edit_init(INIT))
+        self.assertNotIn(b"android.hardware.radio", overlays.merge_manifest(src))
+        merged = overlays.merge_manifest(src, radio=True)
+        self.assertIn(b"<!-- keep -->", merged)
+        nodes = ET.fromstring(merged).findall("hal")
+        self.assertEqual(len(nodes), 4)
+        self.assertCountEqual([(n.get("format"), n.findtext("name"), n.findtext("transport"),
+                                n.findtext("fqname")) for n in nodes if "radio" in n.findtext("name")],
+                              [("hidl", "android.hardware.radio", "hwbinder", "@1.4::IRadio/slot1"),
+                               ("hidl", "android.hardware.radio.config", "hwbinder",
+                                "@1.1::IRadioConfig/default")])
+        rc = overlays.edit_init(INIT, radio=True).decode()
+        service = "service rtx_radio_hal_14_bridge /system/lib64/hwasan/rtx_radio_hal_14_bridge\n"
+        self.assertEqual(rc.count(service), 1)
+        block = rc.split(service)[1].split("\n\n")[0]
+        self.assertCountEqual([s.strip() for s in block.splitlines()], [
+            "class hal", "user radio", "group radio", "seclabel u:r:hal_radio_default:s0",
+            "interface android.hardware.radio@1.4::IRadio slot1",
+            "interface android.hardware.radio@1.3::IRadio slot1",
+            "interface android.hardware.radio.config@1.1::IRadioConfig default"])
+        self.assertIn("service rtx_audio_hal_5_bridge ", rc)
+
+    def test_radio_manifest_conflicts(self):
+        for name, fmt in (("radio", "hidl"), ("radio.config", "hidl"), ("radio.sim", "aidl")):
+            src = (f'<manifest type="framework"><hal format="{fmt}"><name>android.hardware.{name}'
+                   '</name></hal></manifest>').encode()
+            with self.assertRaisesRegex(ValueError, "Conflicting framework Radio"):
+                overlays.merge_manifest(src, radio=True)
+
+    def test_radio_registration_boundaries(self):
+        src = audit_wire.HERE / "src"
+        service = re.sub(r"\s+", "", (src / "service.cpp").read_text())
+        self.assertNotIn("registerAsService(", service)
+        self.assertIn('radio::V1_0::IRadio::tryGetService("slot1")', service)
+        self.assertIn("radio::V1_2::IRadio::castFrom(base)", service)
+        self.assertIn('config::V1_0::IRadioConfig::tryGetService("default")', service)
+        self.assertIn("serviceDied(", service)
+        self.assertIn("_exit(1)", service)
+        self.assertEqual(service.count("->linkToDeath("), 2)
+        self.assertLess(service.rindex("->linkToDeath("), service.index("->addWithChain("))
+        self.assertEqual(re.findall(r'addWithChain\("([^"]+)",\w+,\{([^}]+)\}', service), [
+            ("slot1", "radio::V1_4::IRadio::descriptor,radio::V1_3::IRadio::descriptor,IBase::descriptor"),
+            ("default", "config::V1_1::IRadioConfig::descriptor,IBase::descriptor")])
+        config = (src / "RadioConfig.cpp").read_text()
+        self.assertNotIn("getService(", config)
+        self.assertNotIn("lineage::", config)
+        self.assertIn("mRadio->setDataAllowed(", config)
+        self.assertIn("mConfig->setResponseFunctions(response, indication)", config)
+
+    def test_versioned_symbols(self):
+        text = """1: 0 0 FUNC GLOBAL DEFAULT UND memcpy@LIBC
+2: 0 0 FUNC GLOBAL DEFAULT 12 memcpy@@LIBC
+3: 0 0 FUNC GLOBAL DEFAULT 12 other@OLD
+4: 0 0 FUNC GLOBAL HIDDEN 12 hidden
+5: 0 0 FUNC WEAK DEFAULT UND optional"""
+        with mock.patch.object(subprocess, "check_output", return_value=text):
+            self.assertEqual(verify_elf.symbols("readelf", "dummy"),
+                             ({"memcpy@LIBC", "optional"}, {"memcpy", "memcpy@LIBC", "other@OLD"}))
+
+    def test_unresolved_radio_imports(self):
+        dynamic = "(NEEDED) Shared library: [libexample.so]"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(subprocess, "check_output", return_value=dynamic):
+            for symbol, error in (("symbol@NEW", "无法解析"), ("__ndk1", "命名空间")):
+                with mock.patch.object(verify_elf, "symbols", side_effect=[
+                        ({symbol}, set()), (set(), {"symbol@OLD"})]), self.assertRaisesRegex(ValueError, error):
+                    verify_elf.verify("readelf", Path("bridge"), Path(tmp), Path("system.img"))
+
+
 class Services(unittest.TestCase):
     """Run the shipping shell logic against disposable files and fake Android commands."""
 
@@ -289,6 +537,19 @@ class Services(unittest.TestCase):
         source = (overlays.OVERLAY / "scripts" / f"rtx_{name}.sh").read_text()
         source = re.sub(r"^PATH=.*$", "", source, flags=re.M).replace("/system/bin/", "")
         return re.sub(r"(?<![\w.])/(?:sys|proc|data|dev/block)/", r".\g<0>", source)
+
+    def test_radio_staging(self):
+        init = (overlays.OVERLAY / "init").read_text()
+        body = init[init.index("if [ -f /bin/rtx_radio"):init.index("if [ -f /bin/rtx_adb")]
+        script = 'ram=ram; fail() { exit 11; }\n' + body.replace("/bin/", "bin/")
+        target = self.root / "ram" / overlays.RADIO_BRIDGE
+        target.parent.mkdir()
+        self.shell(script)
+        self.assertFalse(target.exists())
+        self.write("bin/" + overlays.RADIO_BRIDGE, "bridge")
+        self.shell(script)
+        self.assertEqual(target.read_bytes(), b"bridge\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o755)
 
     def test_app_mounts(self):
         init = (overlays.OVERLAY / "init").read_text()
@@ -353,6 +614,26 @@ setprop() { echo "$2"; }
             self.shell("location=/data/app/other/base.apk\n" + source)
         self.assertEqual((self.root / "calls").read_text().splitlines(),
                          ["grant --user 0 dev.rtx.batteryguard android.permission.WRITE_SECURE_SETTINGS"])
+
+    def test_adb_key_enrollment(self):
+        pub = self.root / "system/lib64/hwasan/rtx_adb_host.pub"
+        pub.parent.mkdir(parents=True)
+        pub.write_bytes(ADB_KEY + b"\n")
+        keys = self.root / "data/misc/adb/adb_keys"
+        keys.parent.mkdir(parents=True)
+        keys.write_bytes(b"oldKey comment")
+        source = "chown() { [ \"$1\" = system:shell ]; }\n" + self.script("adb_enroll")
+        source = source.replace("/system/lib64/", "./system/lib64/")
+        for _ in range(2):
+            self.shell(source)
+            self.assertEqual(keys.read_bytes(), b"oldKey comment\n" + ADB_KEY + b"\n")
+            self.assertEqual(keys.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(keys.parent.iterdir()), [keys])
+        keys.unlink()
+        keys.symlink_to(pub)
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.shell(source)
+        self.assertTrue(keys.is_symlink())
 
     def test_wifi_grant(self):
         source = """

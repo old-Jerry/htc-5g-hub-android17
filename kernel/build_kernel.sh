@@ -21,9 +21,15 @@ obj="$work/obj"
 dtc="$work/dtc"
 mkdir "$src" "$obj" "$dtc"
 verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c -; }
-verify d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7 "$inputs/htc.tar.gz"
+htc_archive="$inputs/htc.tar.gz"
+archive_digest=$(sha256sum "$htc_archive")
+case ${archive_digest%% *} in
+    d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7) archive_prefix=1 ;;
+    ae2b91ba5384117e335f1aed2055b9d87d7238c5922ad097fcff4023102ebed4) archive_prefix=0 ;;
+    *) echo 'Unexpected HTC kernel source archive digest' >&2; exit 1 ;;
+esac
 verify 92d8ca769805ae1f176204230438fe52808f4e1c7944053c9eec0e649b237539 "$inputs/dtc-1.7.2.tar.xz"
-tar -xzf "$inputs/htc.tar.gz" -C "$src" --strip-components=1 --no-same-owner
+tar -xzf "$htc_archive" -C "$src" --strip-components="$archive_prefix" --no-same-owner
 tar -xJf "$inputs/dtc-1.7.2.tar.xz" -C "$dtc" --strip-components=1 --no-same-owner
 cd "$src"
 grep -q '^SUBLEVEL = 83$' Makefile
@@ -36,7 +42,8 @@ for name in 0001-htc-step84.patch \
     0007-rtx-defconfig.patch \
     0008-max31760-quiet-log.patch \
     0009-hsphy-resume-power-fix.patch \
-    0010-cfg80211-bss-boottime-fix.patch; do
+    0010-cfg80211-bss-boottime-fix.patch \
+    0011-subsys-initial-offline.patch; do
     p="$port/$name"
     echo "Applying ${p##*/}"
     patch -s -p1 --batch --forward --fuzz=0 < "$p"
@@ -57,8 +64,11 @@ kmake() {
 kmake vendor/sm8150-perf_defconfig
 kmake olddefconfig
 for symbol in BPF_JIT BPF_SYSCALL CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_CLS_ACT NET_SCH_INGRESS \
-    MODVERSIONS MODULE_SIG EROFS_FS EROFS_FS_ZIP LZ4_DECOMPRESS DM_VERITY; do
+    MODVERSIONS MODULE_SIG EROFS_FS EROFS_FS_ZIP LZ4_DECOMPRESS DM_VERITY MSM_SUBSYSTEM_RESTART; do
     grep -qx "CONFIG_${symbol}=y" "$obj/.config" || { echo "Missing $symbol" >&2; exit 1; }
+done
+for symbol in MSM_11AD WIL6210; do
+    grep -qx "CONFIG_${symbol}=m" "$obj/.config" || { echo "Expected $symbol as a module" >&2; exit 1; }
 done
 grep -qx '# CONFIG_BPF_JIT_ALWAYS_ON is not set' "$obj/.config"
 verify 2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902 "$obj/.config"

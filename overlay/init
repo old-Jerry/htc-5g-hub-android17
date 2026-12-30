@@ -67,6 +67,18 @@ bind_file product_build.prop product/etc/build.prop
 bind_file init.rc etc/init/hw/init.rc
 bind_file framework.xml etc/vintf/manifest.xml
 
+if [ -f /bin/rtx_radio_hal_14_bridge ]; then
+    cp /bin/rtx_radio_hal_14_bridge "$ram/rtx_radio_hal_14_bridge" &&
+        chmod 0755 "$ram/rtx_radio_hal_14_bridge" || fail "复制无线电桥失败"
+fi
+
+if [ -f /bin/rtx_adb_host.pub ]; then
+    cp /bin/rtx_adb_host.pub "$ram/rtx_adb_host.pub" &&
+        cp /bin/rtx_adb_enroll.sh "$ram/rtx_adb_enroll.sh" &&
+        chmod 0644 "$ram/rtx_adb_host.pub" &&
+        chmod 0755 "$ram/rtx_adb_enroll.sh" || fail "copy ADB enrollment files"
+fi
+
 # Preserve the original tree before covering it. No APK means no app mounts.
 if [ -f /bin/RtxBatteryGuard.apk ] || [ -f /bin/RtxWifiRegion.apk ]; then
     apps=/newroot/system/system_ext/app

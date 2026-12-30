@@ -17,7 +17,7 @@ Use this private layout. Files can be renamed through the CLI except for the two
 
 | Relative to `$INPUT` | Source and checks |
 |---|---|
-| `kernel/htc.tar.gz` | HTC-published Linux 4.14.83 kernel source for the Hub, with one enclosing directory |
+| `kernel/htc.tar.gz` | HTC-published Linux 4.14.83 kernel source for the Hub, in either of the pinned archive layouts |
 | `kernel/dtc-1.7.2.tar.xz` | Device Tree Compiler 1.7.2 source tarball |
 | `system.img` | Raw ext4 system-as-root GSI. The reference archive was `lineage-24.0-20261210-UNOFFICIAL-EXT4-arm64_buN4.img.xz` |
 | `vendor.img` | Your matching raw ext4 vendor image. Alternatively use an extracted directory with `etc/` or supply just the original mixer file |
@@ -34,7 +34,8 @@ The script pins both input archives by SHA-256. Repacking an archive changes its
 
 | Input | SHA-256 |
 |---|---|
-| HTC source | `d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7` |
+| HTC source with enclosing directory | `d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7` |
+| HTC source with top-level kernel files | `ae2b91ba5384117e335f1aed2055b9d87d7238c5922ad097fcff4023102ebed4` |
 | DTC source | `92d8ca769805ae1f176204230438fe52808f4e1c7944053c9eec0e649b237539` |
 
 ```sh
@@ -47,7 +48,7 @@ docker run --rm --network none -e JOBS=2 \
 
 The Dockerfile uses Ubuntu 18.04 for the original Clang 6.0 and GCC 7 environment. Image preparation requires a package mirror serving those versions. Keep this older toolchain isolated. For an existing equivalent build container, mount `kernel/` read-only at `/port` and invoke `sh /port/build_kernel.sh build` with the same input and writable output mounts. `INPUTS` and `OUTPUT` override those container paths. Never unpack the kernel tree onto a case-insensitive host bind mount.
 
-All ten patches (0001–0010) apply in order with zero fuzz. They step to 4.14.84, fix the MSM GSI build, add EROFS, update LZ4, fix big-pcluster reads, bound dm-verity prefetch and adapt `vendor/sm8150-perf_defconfig`. The last three quiet the MAX31760 log, restore USB HS PHY power and correct cfg80211 scan timestamps. The build checks the three resulting source hashes before compiling DTC. `check` runs through `olddefconfig`. `build` also builds `Image.lz4-dtb` and modules and checks the exported symbol table. A failed check stops the build. Do not use stale output from an earlier run.
+Patches 0001–0011 apply in order with zero fuzz. They step to 4.14.84, fix the MSM GSI build, add EROFS, update LZ4, fix big-pcluster reads, bound dm-verity prefetch and adapt `vendor/sm8150-perf_defconfig`. The last four quiet the MAX31760 log, restore USB HS PHY power, correct cfg80211 scan timestamps and initialize the Qualcomm subsystem state. The build verifies source hashes before compiling DTC. The check mode runs through `olddefconfig`. The build mode also compiles `Image.lz4-dtb` and modules and checks the exported symbol table. Use the kernel from the current patch series when packaging.
 
 | Expected output | SHA-256 |
 |---|---|
@@ -96,6 +97,10 @@ sh audio-bridge/build_bridge.sh
 The script generates C++ headers in temporary storage. For the mixed reference workflow, set `GEN_HEADERS_4` to an existing include root generated from LineageOS `lineage-20.0` audio 4.0 packages. In this mode the script regenerates HIDL base, manager, safe_union and audio 5.0 only. To use entirely pregenerated headers, set `GEN_HEADERS` to their include root and optionally `GEN_HEADERS_4` for a split tree. Both roots contain `android/hardware/audio/`. `EXTRA_LIB64` can provide a second private link directory.
 
 The compiler targets Android API 35, ARM64 PIE, C++17. A temporary libc++ configuration selects the platform `std::__1` namespace. The linker uses the GSI's libc++ and HIDL libraries. Do not package those libraries. The expected executable is `$BRIDGE_OUT/rtx_audio_hal_5_bridge`.
+
+## 可选的单卡 Radio 桥
+
+按 [Radio 桥构建说明](../radio-bridge/README.md) 执行 `bash radio-bridge/build_bridge.sh`。在检查与打包两条命令中都加入 `--radio-bridge "$OUT/rtx_radio_hal_14_bridge"`，保留音频桥的 `--bridge`。省略该选项时不注入 Radio 服务或声明。
 
 ## Optional companion builds
 

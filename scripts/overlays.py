@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Extract only the required files from private, read-only inputs."""
+import base64
+import binascii
 import configparser
 import hashlib
 import io
@@ -14,6 +16,11 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 OVERLAY = ROOT / "overlay"
+RADIO_BRIDGE = "rtx_radio_hal_14_bridge"
+RADIO_HAL = {
+    "android.hardware.radio": "@1.4::IRadio/slot1",
+    "android.hardware.radio.config": "@1.1::IRadioConfig/default",
+}
 sys.path.insert(0, str(OVERLAY / "scripts"))
 import patch_bt_scs
 import patch_mixer_xb
@@ -53,7 +60,7 @@ def bluetooth(gsi):
         return read_file(image, "lib64/libbluetooth_jni.so")
 
 
-def merge_manifest(source):
+def merge_manifest(source, radio=False):
     tree = ET.fromstring(source)
     if tree.tag != "manifest" or tree.get("type") != "framework":
         raise ValueError("Expected an Android framework manifest")
@@ -70,6 +77,20 @@ def merge_manifest(source):
                     or any((v.text or "").strip().startswith("5.") for v in old.findall("version"))):
                 raise ValueError(f"Conflicting or already merged {name} 5.x")
         tree.append(new)
+    if radio:
+        # 只声明每个接口的最高次版本。旧实例由原厂设备清单提供。
+        for old in tree.findall("hal"):
+            name = (old.findtext("name") or "").strip()
+            if name in RADIO_HAL or (old.get("format") == "aidl" and
+                                     name.startswith("android.hardware.radio.")):
+                raise ValueError(f"Conflicting framework Radio declaration: {name}")
+        for name, fqname in RADIO_HAL.items():
+            node = ET.Element("hal", format="hidl")
+            ET.SubElement(node, "name").text = name
+            ET.SubElement(node, "transport").text = "hwbinder"
+            ET.SubElement(node, "fqname").text = fqname
+            node.tail = "\n"
+            nodes.append(node)
     # Retain the original document, comments, whitespace and unrelated services.
     head, end, tail = source.rpartition(b"</manifest>")
     if not end:
@@ -80,7 +101,7 @@ def merge_manifest(source):
     return result
 
 
-def edit_init(source, repair=False, hide=True, guard=False, wifi=False):
+def edit_init(source, repair=False, hide=True, guard=False, wifi=False, adb_key=False, radio=False):
     raw = (OVERLAY / "init.rtx.rc.fragment").read_text()
     pieces = re.split(r"^# @(\w+)\n", raw, flags=re.M)
     blocks = dict(zip(pieces[1::2], pieces[2::2]))
@@ -110,9 +131,17 @@ def edit_init(source, repair=False, hide=True, guard=False, wifi=False):
     lines.insert(wait + 1, blocks["bluetooth"])
     if repair:
         lines.insert(user, blocks["data"])
+    if adb_key:
+        persist = unique("load_persist_props")
+        misc = unique("mkdir /data/misc 01771 system misc encryption=Require")
+        if not misc < persist < user or action(misc) != action(persist) or action(persist) != action(user):
+            raise ValueError("Unexpected order for provisioning ADB keys")
+        lines.insert(persist, blocks["adb_key"])
     lines.insert(late, blocks["mixer"] + "\n")
     lines.insert(early + 1, blocks["early"])
     services = [blocks["bridge"], blocks["daily"]]
+    if radio:
+        services.append(blocks["radio"])
     if hide:
         services.append(blocks["dsu"])
     if guard:
@@ -133,6 +162,25 @@ def properties(source, values):
         if not n:
             text = text.rstrip("\n") + "\n" + replacement + "\n"
     return text.encode()
+
+
+def adb_public_key(path):
+    with path.open("rb") as stream:
+        data = stream.read(4097)
+    lines = data.splitlines()
+    if len(data) > 4096 or len(lines) != 1 or not lines[0].split():
+        raise ValueError("Expected one adbkey.pub line")
+    key = lines[0].split()[0]
+    try:
+        raw = base64.b64decode(key, validate=True)
+    except binascii.Error as exc:
+        raise ValueError("Expected an Android ADB public key") from exc
+    # adbkey.pub 采用 Android 的 524 字节 RSA 公钥结构。
+    if (len(raw) != 524 or raw[:4] != b"\x40\x00\x00\x00"
+            or int.from_bytes(raw[-4:], "little") not in (3, 65537)
+            or base64.b64encode(raw) != key):
+        raise ValueError("Expected an Android ADB public key")
+    return key + b"\n"
 
 
 APP_BUDGET = 4 << 20
@@ -188,12 +236,15 @@ def companion_apk(path, name):
     return data
 
 
-def prepare(args):
+def prepare(args, radio_bridge=None):
     props = configparser.ConfigParser(interpolation=None)
     props.read(OVERLAY / "props/rtx_overlay.prop")
     if props["system"]["ro.gsid.image_running"] != "true":
         raise ValueError("Missing persistent data block safeguard")
     gsi = args.gsi
+    key = adb_public_key(args.adb_pubkey_file) if args.adb_pubkey_file else None
+    if key:
+        props["product"]["ro.adb.secure"] = "1"
     inputs = {"RtxBatteryGuard": args.battery_guard_apk, "RtxWifiRegion": args.wifi_region_apk}
     apps = {name: companion_apk(path, name) for name, path in inputs.items() if path is not None}
     if apps:
@@ -204,22 +255,29 @@ def prepare(args):
     else:
         print("No companion APKs: skipping system_ext/app overlay, permission grants and Wi-Fi daemon. "
               "Charge protection remains active.")
+    radio = radio_bridge is not None
     init = edit_init(read_file(gsi, "system/etc/init/hw/init.rc"), args.repair_empty_data,
-                     not args.keep_dsu_ui, guard="RtxBatteryGuard" in apps, wifi="RtxWifiRegion" in apps)
+                     not args.keep_dsu_ui, guard="RtxBatteryGuard" in apps,
+                     wifi="RtxWifiRegion" in apps, adb_key=key is not None, radio=radio)
     mixer = (args.mixer.read_bytes() if args.mixer else
              read_file(args.vendor, "etc/mixer_paths_tavil_xb.xml"))
     bt = args.bt.read_bytes() if args.bt else bluetooth(gsi)
     files = {
         "init.rc": init,
         "audioserver.rc": (OVERLAY / "audioserver.rc").read_bytes(),
-        "framework.xml": merge_manifest(read_file(gsi, "system/etc/vintf/manifest.xml")),
+        "framework.xml": merge_manifest(read_file(gsi, "system/etc/vintf/manifest.xml"), radio),
         "system_build.prop": properties(read_file(gsi, "system/build.prop"), props["system"]),
         "product_build.prop": properties(read_file(gsi, "system/product/etc/build.prop"), props["product"]),
         "mixer_paths_tavil_xb.xml": patch_mixer_xb.patch(mixer, args.gain),
         "libbluetooth_jni.so": patch_bt_scs.patch(bt),
     }
+    if radio:
+        files[RADIO_BRIDGE] = radio_bridge
     scripts = ["rtx_bt_fix", "rtx_hide_dsu", "rtx_mixer_fix", "rtx_fix_data",
                "rtx_zram_tune", "rtx_charge_limit"]
+    if key:
+        files["rtx_adb_host.pub"] = key
+        scripts.append("rtx_adb_enroll")
     for name, data in apps.items():
         files[name + ".apk"] = data
     if "RtxBatteryGuard" in apps:
