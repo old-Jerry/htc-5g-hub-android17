@@ -56,6 +56,8 @@
 
 ## 构建与审核
 
+实验性的[全模块构建、X50 复位与 Linux 6.12 移植研究](docs/mainline-6.12-and-x50-poweroff-research.md)列出了实际模块清单和缺少的源码。原有冻结 ABI 的构建仍是默认路径。
+
 - 按照[构建指南](docs/BUILD.md)准备自有输入，复现内核配置、编译音频桥，并在封装前检查覆盖内容。
 - 使用 Python 3.10+、`cpio` 和 `lz4` 运行 `python3 -B scripts/test_offline.py -v`。本版验证和此前的内核检查见[离线审计](docs/AUDIT.md)。
 - 写入前请阅读[已知问题](docs/KNOWN_ISSUES.md)与 [Download Mode 检查表](docs/FLASHING.md)。辅助脚本只接受 `htc_rtx`、Download Mode、A 槽与 fastboot 33.0.3，**仅写入 `boot_a`**。刷写可能导致数据丢失或循环重启。

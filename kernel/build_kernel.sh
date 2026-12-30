@@ -6,14 +6,17 @@ port=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 inputs=${INPUTS:-/inputs}
 out=${OUTPUT:-/out}
 jobs=${JOBS:-2}
-case "${1:-build}" in build|check) mode=${1:-build};; *) echo 'usage: build_kernel.sh [check|build]' >&2; exit 2;; esac
+case "${1:-build}" in build|check|abi-plus|abi-plus-check|full-check|full-kernel|full-build) mode=${1:-build};; *) echo 'usage: build_kernel.sh [check|build|abi-plus-check|abi-plus|full-check|full-kernel|full-build]' >&2; exit 2;; esac
 export LC_ALL=C TZ=UTC KBUILD_BUILD_USER=android KBUILD_BUILD_HOST=builder
 export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Thu Jan 1 00:00:00 UTC 1970}" KBUILD_BUILD_VERSION=1
-if [ "$mode" = build ]; then
-    mkdir -p "$out"
-    [ -w "$out" ] || { echo "Output directory must be writable" >&2; exit 1; }
-    out=$(cd "$out" && pwd -P)
-fi
+case "$mode" in
+    *check) ;;
+    *)
+        mkdir -p "$out"
+        [ -w "$out" ] || { echo "Output directory must be writable" >&2; exit 1; }
+        out=$(cd "$out" && pwd -P)
+        ;;
+esac
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 src="$work/src"
@@ -21,15 +24,13 @@ obj="$work/obj"
 dtc="$work/dtc"
 mkdir "$src" "$obj" "$dtc"
 verify() { printf '%s  %s\n' "$1" "$2" | sha256sum -c -; }
-htc_archive="$inputs/htc.tar.gz"
-archive_digest=$(sha256sum "$htc_archive")
-case ${archive_digest%% *} in
-    d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7) archive_prefix=1 ;;
-    ae2b91ba5384117e335f1aed2055b9d87d7238c5922ad097fcff4023102ebed4) archive_prefix=0 ;;
-    *) echo 'Unexpected HTC kernel source archive digest' >&2; exit 1 ;;
+case "$(sha256sum "$inputs/htc.tar.gz" | cut -d' ' -f1)" in
+    d95d959f8352ff9e7834c35b0e3907f0fb99832a103a87359ba30d9392c957e7) strip=1 ;;
+    ae2b91ba5384117e335f1aed2055b9d87d7238c5922ad097fcff4023102ebed4) strip=0 ;;
+    *) echo '未知 HTCdev 源码包' >&2; exit 1 ;;
 esac
 verify 92d8ca769805ae1f176204230438fe52808f4e1c7944053c9eec0e649b237539 "$inputs/dtc-1.7.2.tar.xz"
-tar -xzf "$htc_archive" -C "$src" --strip-components="$archive_prefix" --no-same-owner
+tar -xzf "$inputs/htc.tar.gz" -C "$src" --strip-components="$strip" --no-same-owner
 tar -xJf "$inputs/dtc-1.7.2.tar.xz" -C "$dtc" --strip-components=1 --no-same-owner
 cd "$src"
 grep -q '^SUBLEVEL = 83$' Makefile
@@ -61,21 +62,43 @@ kmake() {
         CROSS_COMPILE_ARM32=arm-linux-gnueabihf- REAL_CC=clang-6.0 \
         CLANG_TRIPLE=aarch64-linux-gnu- DTC_EXT="$dtc/dtc" CONFIG_BUILD_ARM64_DT_OVERLAY=y "$@"
 }
+case "$mode" in
+    full-*|abi-plus*)
+        patch -s -p1 --batch --forward --fuzz=0 < "$port/full/router.patch"
+        cp "$port/full/rtx.c" drivers/esoc/
+        ;;
+esac
 kmake vendor/sm8150-perf_defconfig
+case "$mode" in
+    full-*) cfg_frag="$port/full/router.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
+    abi-plus*) cfg_frag="$port/full/abi_plus.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
+esac
 kmake olddefconfig
 for symbol in BPF_JIT BPF_SYSCALL CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_CLS_ACT NET_SCH_INGRESS \
     MODVERSIONS MODULE_SIG EROFS_FS EROFS_FS_ZIP LZ4_DECOMPRESS DM_VERITY MSM_SUBSYSTEM_RESTART; do
     grep -qx "CONFIG_${symbol}=y" "$obj/.config" || { echo "Missing $symbol" >&2; exit 1; }
 done
-for symbol in MSM_11AD WIL6210; do
-    grep -qx "CONFIG_${symbol}=m" "$obj/.config" || { echo "Expected $symbol as a module" >&2; exit 1; }
-done
 grep -qx '# CONFIG_BPF_JIT_ALWAYS_ON is not set' "$obj/.config"
-verify 2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902 "$obj/.config"
-[ "$mode" = check ] && exit 0
+case "$mode" in
+    full-*|abi-plus*)
+        while IFS= read -r line; do
+            grep -Fqx "$line" "$obj/.config" || { echo "配置未生效：$line" >&2; exit 1; }
+        done < "$cfg_frag"
+        ;;
+    *)
+        for symbol in MSM_11AD WIL6210; do
+            grep -qx "CONFIG_${symbol}=m" "$obj/.config" || { echo "Expected $symbol as a module" >&2; exit 1; }
+        done
+        verify 2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902 "$obj/.config"
+        ;;
+esac
+case "$mode" in *check) exit 0 ;; esac
 kmake Image.lz4-dtb
 kmake modules
-verify 29139fe80f8d3afb1fb674147c9f8cc5068cb81d61dc5ba21fd4ae7e265784be "$obj/Module.symvers"
+case "$mode" in
+    full-*|abi-plus*) . "$port/full/modules.sh" ;;
+    *) verify 29139fe80f8d3afb1fb674147c9f8cc5068cb81d61dc5ba21fd4ae7e265784be "$obj/Module.symvers" ;;
+esac
 cp "$obj/arch/arm64/boot/Image" "$obj/arch/arm64/boot/Image.lz4-dtb" \
    "$obj/Module.symvers" "$obj/.config" "$obj/include/config/kernel.release" "$out/"
 (cd "$out" && sha256sum Image Image.lz4-dtb Module.symvers .config kernel.release)

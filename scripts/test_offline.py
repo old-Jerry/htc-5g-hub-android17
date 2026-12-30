@@ -9,6 +9,7 @@ import io
 import itertools
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import xml.etree.ElementTree as ET
 sys.dont_write_bytecode = True
 import build_boot_img as boot
 import overlays
+import inject_vendor_modules as vendor
 from overlays import patch_bt_scs, patch_mixer_xb
 sys.path.insert(0, str(overlays.ROOT / "radio-bridge"))
 import audit_wire
@@ -132,6 +134,12 @@ class Offline(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     boot.template(candidate)
         self.assertEqual(recovered, trees)
+        self.assertNotIn(b"rtx.disable_sdx50m", hdr)
+        off, recovered = boot.template(image, disable_sdx50m=True)
+        self.assertEqual(recovered, trees)
+        self.assertIn(b" rtx.disable_sdx50m=1\0", off)
+        with self.assertRaises(ValueError):
+            boot.template(bytes(off) + image[4096:], disable_sdx50m=True)
         legacy_id = hashlib.sha1(kernel + struct.pack("<I", len(kernel)) +
                                  b"ramdisk" + struct.pack("<I", 7) + bytes(8)).digest()
         self.assertEqual(image[576:596], legacy_id)
@@ -514,6 +522,111 @@ class RadioBridge(unittest.TestCase):
                 with mock.patch.object(verify_elf, "symbols", side_effect=[
                         ({symbol}, set()), (set(), {"symbol@OLD"})]), self.assertRaisesRegex(ValueError, error):
                     verify_elf.verify("readelf", Path("bridge"), Path(tmp), Path("system.img"))
+
+
+class VendorModules(unittest.TestCase):
+    @staticmethod
+    def elf(name, release="4.14.84-perf", crc=7):
+        # 仅包含解析器所需节的测试数据，不含可执行代码或有效签名。
+        names = b"\0.shstrtab\0.modinfo\0__versions\0.symtab\0.strtab\0"
+        info = f"name={name}\0vermagic={release} SMP modversions aarch64\0depends=\0".encode()
+        data = bytearray(64)
+        data[:6] = b"\x7fELF\x02\x01"
+        struct.pack_into("<HH", data, 16, 1, 183)
+        table = bytearray(64)
+        for key, section, link in ((b".shstrtab", names, 0), (b".modinfo", info, 0),
+                                   (b"__versions", struct.pack("<Q56s", crc, b"module_layout"), 0),
+                                   (b".symtab", bytes(24), 5), (b".strtab", b"\0", 0)):
+            table.extend(struct.pack("<IIQQQQIIQQ", names.index(key), 1, 0, 0,
+                                     len(data), len(section), link, 0, 1, 0))
+            data.extend(section)
+        struct.pack_into("<Q", data, 40, len(data))
+        struct.pack_into("<HHH", data, 58, 64, 6, 1)
+        return bytes(data + table) + b"~Module signature appended~\n"
+
+    def test_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "kernel.release").write_text("4.14.84-perf\n")
+            (root / "Module.symvers").write_text("0x7 module_layout vmlinux EXPORT_SYMBOL\n")
+            (root / "external.symvers").touch()
+            (root / "modules").mkdir()
+            stock = {"audio_q6.ko": vendor.module(self.elf("q6_dlkm", "4.14.83-perf"))}
+            ko = root / "modules/q6_dlkm.ko"
+            with self.assertRaisesRegex(ValueError, "缺少"):
+                vendor.validated(root, stock)
+            for bad in (self.elf("q6_dlkm", crc=8), self.elf("q6_dlkm", "4.14.83-perf"),
+                        self.elf("apr_dlkm"), self.elf("q6_dlkm")[:-1], b"bad"):
+                ko.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    vendor.validated(root, stock)
+            ko.write_bytes(self.elf("q6_dlkm"))
+            self.assertEqual(vendor.validated(root, stock), {"audio_q6.ko": ko.read_bytes()})
+
+    def test_mdm_guard(self):
+        original = b'baseband=`getprop ro.baseband`\nstart vendor.mdm_helper\n'
+        guarded = vendor.guard_mdm(original)
+        with self.assertRaises(ValueError):
+            vendor.guard_mdm(guarded)
+        with tempfile.TemporaryDirectory() as temp:
+            status = Path(temp) / "status"
+            script = guarded.replace(b"/sys/module/rtx/parameters/sdx50m_reset_held", str(status).encode())
+            for value in (None, "Y", "N"):
+                if value:
+                    status.write_text(value + "\n")
+                result = subprocess.check_output(["sh"], input=(
+                    b'getprop() { echo mdm; }\nstart() { echo "$1"; }\n' + script))
+                self.assertEqual(result, b"" if value == "Y" else b"vendor.mdm_helper\n")
+
+    def test_dependencies(self):
+        mods = {"audio_q6.ko": vendor.Module("q6_dlkm", "", {"apr_dlkm"}, {}),
+                "audio_apr.ko": vendor.Module("apr_dlkm", "", set(), {})}
+        idx = {"modules.dep": b"/vendor/lib/modules/audio_q6.ko: /vendor/lib/modules/audio_apr.ko\n"
+                              b"/vendor/lib/modules/audio_apr.ko:\n/vendor/lib/modules/wil6210.ko:\n",
+               "modules.alias": b"alias wifi wil6210\nalias sound audio_apr\n"}
+        result = vendor.indexes(idx, mods)
+        self.assertNotIn("modules.load", result)
+        self.assertNotIn(b"wil6210", result["modules.dep"])
+        self.assertEqual(result["modules.alias"], b"alias sound audio_apr\n")
+        idx["modules.load"] = b"# RTX\naudio_apr.ko\nwil6210.ko\naudio_q6.ko\n"
+        self.assertEqual(vendor.indexes(idx, mods)["modules.load"], b"# RTX\naudio_apr.ko\naudio_q6.ko\n")
+        idx["modules.load"] = b"audio_q6.ko\naudio_apr.ko\n"
+        with self.assertRaises(ValueError):
+            vendor.indexes(idx, mods)
+        del idx["modules.load"]
+        mods["audio_q6.ko"].depends.add("missing")
+        with self.assertRaises(ValueError):
+            vendor.indexes(idx, mods)
+
+    @unittest.skipUnless(all(shutil.which(vendor.tool(t)) for t in ("debugfs", "e2fsck", "mke2fs")),
+                         "未安装 e2fsprogs")
+    def test_ext4_roundtrip(self):
+        with tempfile.TemporaryDirectory(prefix="rtx test ") as tmp:
+            root = Path(tmp)
+            tree = root / "tree/lib/modules"
+            tree.mkdir(parents=True)
+            for name in [*vendor.DISABLED, "audio_q6.ko"]:
+                (tree / name).write_bytes(b"old")
+            source = root / "original.img"
+            subprocess.run([vendor.tool("mke2fs"), "-q", "-t", "ext4", "-d", root / "tree",
+                            "-F", source, "16M"], check=True, capture_output=True)
+            fs = vendor.Ext4(source, root)
+            path = vendor.DIRECTORY + "audio_q6.ko"
+            fs.debug(f"ea_set {path} security.selinux u:object_r:vendor_file:s0", True)
+            before = fs.metadata(path)
+            original = hashlib.sha256(source.read_bytes()).digest()
+            out = root / "new.img"
+            with contextlib.redirect_stdout(io.StringIO()):
+                vendor.repack(source, out, {path: b"new" * 4096}, {"audio_q6.ko"})
+            self.assertEqual(vendor.Ext4(out, root).metadata(path), before)
+            self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), original)
+            with self.assertRaises(ValueError):
+                vendor.repack(source, out, {}, set())
+            with self.assertRaises(ValueError):
+                vendor.repack(source, source, {}, set())
+            with self.assertRaises(ValueError):
+                vendor.repack(source, root / "bad.img", {}, {"unknown.ko"})
+            self.assertFalse((root / "bad.img").exists())
 
 
 class Services(unittest.TestCase):

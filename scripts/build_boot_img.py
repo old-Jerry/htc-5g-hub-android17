@@ -116,7 +116,7 @@ def dtb_tail(kernel):
     raise ValueError("Expected two consecutive, unpadded HTC DTBs at end of kernel")
 
 
-def template(data):
+def template(data, disable_sdx50m=False):
     require(len(data) >= PAGE and data[:8] == b"ANDROID!", "Missing Android boot header")
     size, = struct.unpack_from("<I", data, 8)
     require(0 < size <= len(data) - PAGE and len(data) <= LIMIT, "Invalid kernel length")
@@ -147,6 +147,10 @@ def template(data):
         cmd = cmd[:start] + blacklist + cmd[end:]
     else:
         cmd += b" " + blacklist
+    if disable_sdx50m:
+        require(not any(a.split(b"=")[0] == b"rtx.disable_sdx50m" for a in cmd.split()),
+                "模板已指定 X50 启动参数")
+        cmd += b" rtx.disable_sdx50m=1"
     require(len(cmd) < 512, "Command line too long")
     header[64:576] = cmd.ljust(512, b"\0")
     return header, dtb_tail(data[PAGE:PAGE + size])
@@ -195,6 +199,7 @@ def main():
     parser.add_argument("--keep-dsu-ui", action="store_true", help="skip disabling the DSU UI package")
     parser.add_argument("--check-overlays", action="store_true", help="validate in memory and exit")
     parser.add_argument("--boot-template", type=Path, help="matching HTC v1 boot header and appended DTBs")
+    parser.add_argument("--disable-sdx50m", action="store_true", help="全模块内核启动时保持 X50 复位")
     parser.add_argument("--kernel", type=Path, help="uncompressed arm64 Image")
     parser.add_argument("--bridge", type=Path)
     parser.add_argument("--radio-bridge", type=Path, metavar="PATH",
@@ -217,8 +222,11 @@ def main():
     files["busybox"] = read_elf(args.busybox, True)
     files["rtx_audio_hal_5_bridge"] = read_elf(args.bridge, False)
     require(sum(map(len, files.values())) < 31 << 20, "Overlay exceeds tmpfs budget")
-    header, dtbs = template(args.boot_template.read_bytes())
-    kernel = compress_kernel(args.kernel.read_bytes(), args.lz4) + dtbs
+    header, dtbs = template(args.boot_template.read_bytes(), args.disable_sdx50m)
+    raw = args.kernel.read_bytes()
+    if args.disable_sdx50m:
+        require(b"rtx.disable_sdx50m\0" in raw, "内核未提供 X50 启动参数")
+    kernel = compress_kernel(raw, args.lz4) + dtbs
     image = pack(header, kernel, newc(files))
     with out.open("xb") as stream:
         stream.write(image)
