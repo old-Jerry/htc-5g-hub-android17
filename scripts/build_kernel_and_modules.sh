@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+# 在宿主机运行。仅容器内的临时目录保存区分大小写的源码及私钥。
+set -eu
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
+input=${INPUT:-"$root/../../rtx-private/input"}
+out=${OUTPUT:-"$root/out/full"}
+external=${RTX_EXTERNAL:-"$input/kernel/external"}
+image=${RTX_IMAGE:-rtx-kernel:4.14.84}
+mode=${1:-build}
+case "$mode" in
+    audit) exec python3 "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" --audit ;;
+    check|kernel|build) ;;
+    *) echo '用法：build_kernel_and_modules.sh [audit|check|kernel|build]' >&2; exit 2 ;;
+esac
+# 分别挂载实际文件，避免容器内无法解析指向下载目录的绝对符号链接。
+resolve() { python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve(strict=True))' "$1"; }
+src=$(resolve "${HTC_KERNEL:-$input/kernel/htc.tar.gz}")
+dtc=$(resolve "$input/kernel/dtc-1.7.2.tar.xz")
+set -- docker run --rm --network none -e "JOBS=${JOBS:-4}" \
+    -v "$root/kernel:/port:ro" -v "$src:/inputs/htc.tar.gz:ro" \
+    -v "$dtc:/inputs/dtc-1.7.2.tar.xz:ro" --entrypoint /bin/sh
+if [ "$mode" = build ]; then
+    [ -f "$external/Kbuild" ] || {
+        echo "缺少 $external/Kbuild 和对应的音频、WLAN、RMNET、texfat 源码。可用 kernel 单独编译内核及树内模块。" >&2
+        exit 1
+    }
+    [ -f "$input/vendor.img" ] || { echo '缺少原厂 vendor.img' >&2; exit 1; }
+    set -- "$@" -v "$(resolve "$external"):/external:ro"
+fi
+if [ "$mode" != check ]; then
+    mkdir -p "$(dirname "$out")"
+    mkdir "$out" || { echo '请指定未使用的 OUTPUT 目录' >&2; exit 1; }
+    out=$(resolve "$out")
+    set -- "$@" -v "$out:/out"
+fi
+"$@" "$image" /port/build_kernel.sh "full-$mode"
+if [ "$mode" = build ]; then
+    python3 "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" \
+        --build "$out" --output "$out/vendor.img"
+fi

@@ -9,4 +9,5 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
          apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu; fi \
     && rm -rf /var/lib/apt/lists/*
 COPY *.patch build_kernel.sh /port/
+COPY full/ /port/full/
 ENTRYPOINT ["/bin/sh", "/port/build_kernel.sh"]

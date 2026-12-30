@@ -1,0 +1,160 @@
+--- a/drivers/esoc/Makefile
++++ b/drivers/esoc/Makefile
+@@ -4,6 +4,6 @@
+ obj-$(CONFIG_ESOC)	+= esoc_bus.o
+ obj-$(CONFIG_ESOC_DEV)	+= esoc_dev.o
+ obj-$(CONFIG_ESOC_CLIENT)	+= esoc_client.o
+-obj-$(CONFIG_ESOC_MDM_4x)	+= esoc-mdm-pon.o esoc-mdm-4x.o
++obj-$(CONFIG_ESOC_MDM_4x)	+= esoc-mdm-pon.o esoc-mdm-4x.o rtx.o
+ obj-$(CONFIG_ESOC_MDM_DRV)	+= esoc-mdm-drv.o
+ obj-$(CONFIG_ESOC_MDM_DBG_ENG)	+= esoc-mdm-dbg-eng.o
+--- a/drivers/esoc/esoc-mdm-4x.c
++++ b/drivers/esoc/esoc-mdm-4x.c
+@@ -1107,6 +1107,8 @@
+ };
+ MODULE_DEVICE_TABLE(of, mdm_dt_match);
+ 
++extern int rtx_hold_sdx50m(struct platform_device *pdev);
++
+ static int mdm_probe(struct platform_device *pdev)
+ {
+ 	const struct of_device_id *match;
+@@ -1114,6 +1116,10 @@
+ 	struct device_node *node = pdev->dev.of_node;
+ 	struct mdm_ctrl *mdm;
+ 	int ret;
++
++	ret = rtx_hold_sdx50m(pdev);
++	if (ret)
++		return ret < 0 ? ret : 0;
+ 
+ 	match = of_match_node(mdm_dt_match, node);
+ 	if (IS_ERR_OR_NULL(match))
+--- a/drivers/block/zram/Kconfig
++++ b/drivers/block/zram/Kconfig
+@@ -3,6 +3,8 @@
+ 	tristate "Compressed RAM block device support"
+ 	depends on BLOCK && SYSFS && ZSMALLOC && CRYPTO
+ 	select CRYPTO_LZO
++	select ZSTD_COMPRESS
++	select ZSTD_DECOMPRESS
+ 	default n
+ 	help
+ 	  Creates virtual block devices called /dev/zramX (X = 0, 1, ...).
+--- a/drivers/block/zram/zcomp.h
++++ b/drivers/block/zram/zcomp.h
+@@ -14,6 +14,10 @@
+ 	/* compression/decompression buffer */
+ 	void *buffer;
+ 	struct crypto_comp *tfm;
++	void *cworkspace;
++	void *dworkspace;
++	void *cctx;
++	void *dctx;
+ };
+ 
+ /* dynamic per-device compression frontend */
+--- a/drivers/block/zram/zcomp.c
++++ b/drivers/block/zram/zcomp.c
+@@ -16,10 +16,13 @@
+ #include <linux/cpu.h>
+ #include <linux/crypto.h>
+ 
++#include <linux/vmalloc.h>
++#include <linux/zstd.h>
+ #include "zcomp.h"
+ 
+ static const char * const backends[] = {
+ 	"lzo",
++	"zstd",
+ #if IS_ENABLED(CONFIG_CRYPTO_LZ4)
+ 	"lz4",
+ #endif
+@@ -39,6 +42,8 @@
+ {
+ 	if (!IS_ERR_OR_NULL(zstrm->tfm))
+ 		crypto_free_comp(zstrm->tfm);
++	vfree(zstrm->cworkspace);
++	vfree(zstrm->dworkspace);
+ 	free_pages((unsigned long)zstrm->buffer, 1);
+ 	kfree(zstrm);
+ }
+@@ -49,17 +54,32 @@
+  */
+ static struct zcomp_strm *zcomp_strm_alloc(struct zcomp *comp)
+ {
+-	struct zcomp_strm *zstrm = kmalloc(sizeof(*zstrm), GFP_KERNEL);
++	struct zcomp_strm *zstrm = kzalloc(sizeof(*zstrm), GFP_KERNEL);
+ 	if (!zstrm)
+ 		return NULL;
+ 
+-	zstrm->tfm = crypto_alloc_comp(comp->name, 0, 0);
++	/* 此分支没有加密框架的 Zstd 适配器，每个处理器预分配独立上下文。 */
++	if (!strcmp(comp->name, "zstd")) {
++		ZSTD_parameters p = ZSTD_getParams(1, PAGE_SIZE, 0);
++		size_t csize = ZSTD_CCtxWorkspaceBound(p.cParams);
++		size_t dsize = ZSTD_DCtxWorkspaceBound();
++
++		zstrm->cworkspace = vzalloc(csize);
++		zstrm->dworkspace = vzalloc(dsize);
++		if (zstrm->cworkspace && zstrm->dworkspace) {
++			zstrm->cctx = ZSTD_initCCtx(zstrm->cworkspace, csize);
++			zstrm->dctx = ZSTD_initDCtx(zstrm->dworkspace, dsize);
++		}
++	} else {
++		zstrm->tfm = crypto_alloc_comp(comp->name, 0, 0);
++	}
+ 	/*
+ 	 * allocate 2 pages. 1 for compressed data, plus 1 extra for the
+ 	 * case when compressed size is larger than the original one
+ 	 */
+ 	zstrm->buffer = (void *)__get_free_pages(GFP_KERNEL | __GFP_ZERO, 1);
+-	if (IS_ERR_OR_NULL(zstrm->tfm) || !zstrm->buffer) {
++	if (!zstrm->buffer || (IS_ERR_OR_NULL(zstrm->tfm) &&
++			       (!zstrm->cctx || !zstrm->dctx))) {
+ 		zcomp_strm_free(zstrm);
+ 		zstrm = NULL;
+ 	}
+@@ -143,6 +163,16 @@
+ 	 */
+ 	*dst_len = PAGE_SIZE * 2;
+ 
++	if (zstrm->cctx) {
++		size_t size = ZSTD_compressCCtx(zstrm->cctx, zstrm->buffer,
++				*dst_len, src, PAGE_SIZE,
++				ZSTD_getParams(1, PAGE_SIZE, 0));
++
++		if (ZSTD_isError(size))
++			return -EINVAL;
++		*dst_len = size;
++		return 0;
++	}
+ 	return crypto_comp_compress(zstrm->tfm,
+ 			src, PAGE_SIZE,
+ 			zstrm->buffer, dst_len);
+@@ -153,6 +183,12 @@
+ {
+ 	unsigned int dst_len = PAGE_SIZE;
+ 
++	if (zstrm->dctx) {
++		size_t size = ZSTD_decompressDCtx(zstrm->dctx, dst, PAGE_SIZE,
++						  src, src_len);
++
++		return size == PAGE_SIZE ? 0 : -EINVAL;
++	}
+ 	return crypto_comp_decompress(zstrm->tfm,
+ 			src, src_len,
+ 			dst, &dst_len);
+--- a/drivers/media/platform/msm/dvb/demux/mpq_sdmx.c
++++ b/drivers/media/platform/msm/dvb/demux/mpq_sdmx.c
+@@ -339,8 +339,8 @@
+ 	/* Get and print the app version */
+ 	version_ret = sdmx_get_version(*session_handle, &version);
+ 	if (version_ret == SDMX_SUCCESS)
+-		pr_info("%s: TZ SDMX version is %x.%x\n", version >> 8,
+-			__func__, version & 0xFF);
++		pr_info("%s: TZ SDMX version is %x.%x\n", __func__,
++			version >> 8, version & 0xFF);
+ 	else
+ 		pr_err("%s: Error reading TZ SDMX version\n", __func__);
+ 
