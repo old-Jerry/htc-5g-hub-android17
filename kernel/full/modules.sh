@@ -8,6 +8,10 @@ if [ "$mode" = full-build ]; then
         echo '外部源码含旧编译产物，拒绝混用' >&2
         exit 1
     fi
+    # 音频源码的相对链接指向同版内核的私有头文件。
+    ln -s "$src/drivers/base" "$ext/drivers/base"
+    ln -s "$src/drivers/pinctrl" "$ext/drivers/pinctrl"
+    cp "$obj/certs/signing_key.x509" "$out/"
     kmake headers_install INSTALL_HDR_PATH="$obj/usr"
     kmake M="$ext" modules
     cp "$ext/Module.symvers" "$out/external.symvers"

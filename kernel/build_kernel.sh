@@ -1,19 +1,19 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Run in an ephemeral Linux container on a case-sensitive filesystem.
+# 在临时容器内使用区分大小写的文件系统。
 set -eu
 port=$(CDPATH='' cd -- "$(dirname "$0")" && pwd)
 inputs=${INPUTS:-/inputs}
 out=${OUTPUT:-/out}
 jobs=${JOBS:-2}
-case "${1:-build}" in build|check|abi-plus|abi-plus-check|full-check|full-kernel|full-build) mode=${1:-build};; *) echo 'usage: build_kernel.sh [check|build|abi-plus-check|abi-plus|full-check|full-kernel|full-build]' >&2; exit 2;; esac
+case "${1:-build}" in build|check|abi-plus|abi-plus-check|full-check|full-kernel|full-build) mode=${1:-build};; *) echo '用法：build_kernel.sh [check|build|abi-plus-check|abi-plus|full-check|full-kernel|full-build]' >&2; exit 2;; esac
 export LC_ALL=C TZ=UTC KBUILD_BUILD_USER=android KBUILD_BUILD_HOST=builder
 export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Thu Jan 1 00:00:00 UTC 1970}" KBUILD_BUILD_VERSION=1
 case "$mode" in
     *check) ;;
     *)
         mkdir -p "$out"
-        [ -w "$out" ] || { echo "Output directory must be writable" >&2; exit 1; }
+        [ -w "$out" ] || { echo "输出目录必须可写" >&2; exit 1; }
         out=$(cd "$out" && pwd -P)
         ;;
 esac
@@ -46,7 +46,7 @@ for name in 0001-htc-step84.patch \
     0010-cfg80211-bss-boottime-fix.patch \
     0011-subsys-initial-offline.patch; do
     p="$port/$name"
-    echo "Applying ${p##*/}"
+    echo "应用补丁 ${p##*/}"
     patch -s -p1 --batch --forward --fuzz=0 < "$p"
 done
 grep -q '^SUBLEVEL = 84$' Makefile
@@ -70,13 +70,17 @@ case "$mode" in
 esac
 kmake vendor/sm8150-perf_defconfig
 case "$mode" in
-    full-*) cfg_frag="$port/full/router.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
+    full-*)
+        cp -R /external/fs/exfat fs/
+        sed -i '/^source "fs\/fat\/Kconfig"/a source "fs/exfat/Kconfig"' fs/Kconfig
+        printf '\nobj-$(CONFIG_EXFAT_FS) += exfat/\n' >> fs/Makefile
+        cfg_frag="$port/full/router.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
     abi-plus*) cfg_frag="$port/full/abi_plus.config"; scripts/kconfig/merge_config.sh -m -O "$obj" "$obj/.config" "$cfg_frag" ;;
 esac
 kmake olddefconfig
 for symbol in BPF_JIT BPF_SYSCALL CGROUP_BPF NET_CLS_BPF NET_ACT_BPF NET_CLS_ACT NET_SCH_INGRESS \
     MODVERSIONS MODULE_SIG EROFS_FS EROFS_FS_ZIP LZ4_DECOMPRESS DM_VERITY MSM_SUBSYSTEM_RESTART; do
-    grep -qx "CONFIG_${symbol}=y" "$obj/.config" || { echo "Missing $symbol" >&2; exit 1; }
+    grep -qx "CONFIG_${symbol}=y" "$obj/.config" || { echo "缺少配置 $symbol" >&2; exit 1; }
 done
 grep -qx '# CONFIG_BPF_JIT_ALWAYS_ON is not set' "$obj/.config"
 case "$mode" in
@@ -87,7 +91,7 @@ case "$mode" in
         ;;
     *)
         for symbol in MSM_11AD WIL6210; do
-            grep -qx "CONFIG_${symbol}=m" "$obj/.config" || { echo "Expected $symbol as a module" >&2; exit 1; }
+            grep -qx "CONFIG_${symbol}=m" "$obj/.config" || { echo "预期 $symbol 为模块" >&2; exit 1; }
         done
         verify 2cf257b70973590408bdac02361639c55e59f0ad9fdea2d62fc83af04c4f0902 "$obj/.config"
         ;;

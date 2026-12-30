@@ -15,7 +15,7 @@ external=${RTX_EXTERNAL:-"$input/kernel/external"}
 image=${RTX_IMAGE:-rtx-kernel:4.14.84}
 mode=${1:-build}
 case "$mode" in
-    audit) exec python3 "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" --audit ;;
+    audit) exec python3 -B "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" --audit ;;
     check|kernel|build) target="full-$mode" ;;
     abi-plus|abi-plus-check) target="$mode" ;;
     *) echo '用法：build_kernel_and_modules.sh [audit|check|kernel|build|abi-plus-check|abi-plus]' >&2; exit 2 ;;
@@ -27,13 +27,18 @@ dtc=$(resolve "$input/kernel/dtc-1.7.2.tar.xz")
 set -- docker run --rm --network none -e "JOBS=${JOBS:-4}" \
     -v "$root/kernel:/port:ro" -v "$src:/inputs/htc.tar.gz:ro" \
     -v "$dtc:/inputs/dtc-1.7.2.tar.xz:ro" --entrypoint /bin/sh
+case "$target" in
+    full-*)
+        [ -f "$external/fs/exfat/Kconfig" ] || { echo '缺少开源 exFAT，请先运行 prepare_caf_external.py' >&2; exit 1; }
+        set -- "$@" -v "$(resolve "$external"):/external:ro"
+        ;;
+esac
 if [ "$mode" = build ]; then
     [ -f "$external/Kbuild" ] || {
-        echo "缺少 $external/Kbuild 和对应的音频、WLAN、RMNET、texfat 源码。可用 kernel 单独编译内核及树内模块。" >&2
+        echo "缺少 $external/Kbuild 和对应的音频、WLAN、RMNET 源码。可用 kernel 单独编译内核及树内模块。" >&2
         exit 1
     }
     [ -f "$input/vendor.img" ] || { echo '缺少原厂 vendor.img' >&2; exit 1; }
-    set -- "$@" -v "$(resolve "$external"):/external:ro"
 fi
 case "$mode" in
     *check) ;;
@@ -46,6 +51,6 @@ case "$mode" in
 esac
 "$@" "$image" /port/build_kernel.sh "$target"
 if [ "$mode" = build ]; then
-    python3 "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" \
+    python3 -B "$root/scripts/inject_vendor_modules.py" --vendor "$input/vendor.img" \
         --build "$out" --output "$out/vendor.img"
 fi

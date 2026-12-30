@@ -1,0 +1,913 @@
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_config.c
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_config.c
+@@ -253,15 +253,8 @@
+ 	if (dl_ind) {
+ 		dl_ind->priority = RMNET_PERF;
+-		if (port->data_format & RMNET_INGRESS_FORMAT_DL_MARKER_V2) {
+-			dl_ind->dl_hdr_handler_v2 =
+-				&rmnet_perf_core_handle_map_control_start_v2;
+-			dl_ind->dl_trl_handler_v2 =
+-				&rmnet_perf_core_handle_map_control_end_v2;
+-		} else {
+-			dl_ind->dl_hdr_handler =
+-				&rmnet_perf_core_handle_map_control_start;
+-			dl_ind->dl_trl_handler =
+-				&rmnet_perf_core_handle_map_control_end;
+-		}
++		dl_ind->dl_hdr_handler =
++			&rmnet_perf_core_handle_map_control_start;
++		dl_ind->dl_trl_handler =
++			&rmnet_perf_core_handle_map_control_end;
+ 
+ 		if (rmnet_map_dl_ind_register(port, dl_ind)) {
+@@ -376,11 +369,8 @@
+ 	int (*deag_entry)(struct sk_buff *skb,
+ 			  struct rmnet_port *port);
+-	void (*frag_entry)(struct rmnet_frag_descriptor *frag_desc,
+-			   struct rmnet_port *port);
+ 
+ 	deag_entry = rcu_dereference(rmnet_perf_deag_entry);
+-	frag_entry = rcu_dereference(rmnet_perf_desc_entry);
+-
+-	return deag_entry || frag_entry;
++
++	return deag_entry != NULL;
+ }
+ 
+@@ -415,6 +405,4 @@
+ 				       __func__);
+ 			RCU_INIT_POINTER(rmnet_perf_deag_entry, NULL);
+-			RCU_INIT_POINTER(rmnet_perf_desc_entry, NULL);
+-			RCU_INIT_POINTER(rmnet_perf_chain_end, NULL);
+ 			perf = NULL;
+ 		}
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_config.h
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_config.h
+@@ -16,5 +16,4 @@
+ #include <linux/skbuff.h>
+ #include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_config.h>
+-#include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_descriptor.h>
+ #include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_handlers.h>
+ #include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_map.h>
+@@ -36,7 +35,4 @@
+ extern int (*rmnet_perf_deag_entry)(struct sk_buff *skb,
+ 				    struct rmnet_port *port);
+-extern void (*rmnet_perf_desc_entry)(struct rmnet_frag_descriptor *frag_desc,
+-				     struct rmnet_port *port);
+-extern void (*rmnet_perf_chain_end)(void);
+ 
+ 
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_core.c
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_core.c
+@@ -116,10 +116,4 @@
+ 		 "Number of mismatches b/w QMAP and IP lengths");
+ 
+-/* Handle deag by default for legacy behavior */
+-static bool rmnet_perf_ingress_deag = true;
+-module_param(rmnet_perf_ingress_deag, bool, 0444);
+-MODULE_PARM_DESC(rmnet_perf_ingress_deag,
+-		 "If true, rmnet_perf will handle QMAP deaggregation");
+-
+ #define SHS_FLUSH				0
+ #define RECYCLE_BUFF_SIZE_THRESH		51200
+@@ -146,26 +140,6 @@
+ void rmnet_perf_core_set_ingress_hook(void)
+ {
+-	if (rmnet_perf_core_is_deag_mode()) {
+-		RCU_INIT_POINTER(rmnet_perf_deag_entry,
+-				 rmnet_perf_core_deaggregate);
+-		RCU_INIT_POINTER(rmnet_perf_desc_entry, NULL);
+-	} else {
+-		RCU_INIT_POINTER(rmnet_perf_deag_entry, NULL);
+-		RCU_INIT_POINTER(rmnet_perf_desc_entry,
+-				 rmnet_perf_core_desc_entry);
+-		RCU_INIT_POINTER(rmnet_perf_chain_end,
+-				 rmnet_perf_opt_chain_end);
+-	}
+-}
+-
+-/* rmnet_perf_core_is_deag_mode() - get the ingress mode of the module
+- *
+- * Return:
+- * 		- true: rmnet_perf is handling deaggregation
+- *		- false: rmnet_perf is not handling deaggregation
+- **/
+-inline bool rmnet_perf_core_is_deag_mode(void)
+-{
+-	return rmnet_perf_ingress_deag;
++	RCU_INIT_POINTER(rmnet_perf_deag_entry,
++			 rmnet_perf_core_deaggregate);
+ }
+ 
+@@ -404,14 +378,4 @@
+ }
+ 
+-void rmnet_perf_core_send_desc(struct rmnet_frag_descriptor *frag_desc)
+-{
+-	struct rmnet_perf *perf = rmnet_perf_config_get_perf();
+-
+-	/* Log our outgoing size */
+-	rmnet_perf_core_packet_sz_stats(0);
+-
+-	rmnet_frag_deliver(frag_desc, perf->rmnet_port);
+-}
+-
+ /* rmnet_perf_core_flush_curr_pkt() - Send a single ip packet up the stack
+  * @pkt_info: characteristics of the current packet
+@@ -428,44 +392,28 @@
+ 				    bool skip_hash)
+ {
+-	if (packet_len > 65536) {
+-		pr_err("%s(): Packet too long", __func__);
++	struct sk_buff *skb;
++
++	skb = alloc_skb(packet_len + RMNET_MAP_DEAGGR_SPACING,
++			GFP_ATOMIC);
++	if (!skb)
+ 		return;
+-	}
+-
+-	if (!rmnet_perf_core_is_deag_mode()) {
+-		struct rmnet_frag_descriptor *frag_desc = pkt_info->frag_desc;
+-
+-		/* Only set hash info if we actually calculated it */
+-		if (!skip_hash)
+-			frag_desc->hash = pkt_info->hash_key;
+-
+-		frag_desc->flush_shs = flush_shs;
+-		rmnet_perf_core_send_desc(frag_desc);
+-	} else {
+-		struct sk_buff *skb;
+-
+-		skb = alloc_skb(packet_len + RMNET_MAP_DEAGGR_SPACING,
+-				GFP_ATOMIC);
+-		if (!skb)
+-			return;
+-
+-		skb_reserve(skb, RMNET_MAP_DEAGGR_HEADROOM);
+-		skb_put_data(skb, pkt_info->ip_hdr.v4hdr, packet_len);
+-
+-		/* If the packet passed checksum validation, tell the stack */
+-		if (pkt_info->csum_valid)
+-			skb->ip_summed = CHECKSUM_UNNECESSARY;
+-
+-		skb->dev = pkt_info->skb->dev;
+-
+-		/* Only set hash information if we actually calculated it */
+-		if (!skip_hash) {
+-			skb->hash = pkt_info->hash_key;
+-			skb->sw_hash = 1;
+-		}
+-
+-		skb->cb[SHS_FLUSH] = flush_shs;
+-		rmnet_perf_core_send_skb(skb, pkt_info->ep);
+-	}
++
++	skb_reserve(skb, RMNET_MAP_DEAGGR_HEADROOM);
++	skb_put_data(skb, pkt_info->ip_hdr.v4hdr, packet_len);
++
++	/* 把校验结果传给协议栈。 */
++	if (pkt_info->csum_valid)
++		skb->ip_summed = CHECKSUM_UNNECESSARY;
++
++	skb->dev = pkt_info->skb->dev;
++
++	/* 只写入已计算的散列值。 */
++	if (!skip_hash) {
++		skb->hash = pkt_info->hash_key;
++		skb->sw_hash = 1;
++	}
++
++	skb->cb[SHS_FLUSH] = flush_shs;
++	rmnet_perf_core_send_skb(skb, pkt_info->ep);
+ }
+ 
+@@ -487,19 +435,8 @@
+ 
+ void
+-rmnet_perf_core_handle_map_control_start_v2(struct rmnet_map_dl_ind_hdr *dlhdr,
+-				struct rmnet_map_control_command_header *qcmd)
+-{
+-	rmnet_perf_core_handle_map_control_start(dlhdr);
+-}
+-
+-void
+ rmnet_perf_core_handle_map_control_start(struct rmnet_map_dl_ind_hdr *dlhdr)
+ {
+ 	struct rmnet_perf *perf = rmnet_perf_config_get_perf();
+ 	struct rmnet_perf_core_burst_marker_state *bm_state;
+-
+-	/* If handling deaggregation, we're already locked */
+-	if (!rmnet_perf_core_is_deag_mode())
+-		rmnet_perf_core_grab_lock();
+ 
+ 	bm_state = perf->core_meta->bm_state;
+@@ -521,13 +458,4 @@
+ 			     bm_state->expect_packets, 0xDEF, 0xDEF, 0xDEF,
+ 			     NULL, NULL);
+-
+-	if (!rmnet_perf_core_is_deag_mode())
+-		rmnet_perf_core_release_lock();
+-}
+-
+-void rmnet_perf_core_handle_map_control_end_v2(struct rmnet_map_dl_ind_trl *dltrl,
+-				struct rmnet_map_control_command_header *qcmd)
+-{
+-	rmnet_perf_core_handle_map_control_end(dltrl);
+ }
+ 
+@@ -536,8 +464,4 @@
+ 	struct rmnet_perf *perf = rmnet_perf_config_get_perf();
+ 	struct rmnet_perf_core_burst_marker_state *bm_state;
+-
+-	/* If handling deaggregation, we're already locked */
+-	if (!rmnet_perf_core_is_deag_mode())
+-		rmnet_perf_core_grab_lock();
+ 
+ 	bm_state = perf->core_meta->bm_state;
+@@ -549,7 +473,4 @@
+ 	trace_rmnet_perf_low(RMNET_PERF_MODULE, RMNET_PERF_END_DL_MRK, 0xDEF,
+ 			     0xDEF, 0xDEF, 0xDEF, NULL, NULL);
+-
+-	if (!rmnet_perf_core_is_deag_mode())
+-		rmnet_perf_core_release_lock();
+ }
+ 
+@@ -603,15 +524,4 @@
+ 	payload += offset;
+ 	pkt_info->ip_proto = (*payload & 0xF0) >> 4;
+-	/* Set inital IP packet length based on descriptor size if this packet
+-	 * has already been segmented for any reason, as the IP header will
+-	 * no longer be correct */
+-	if (!rmnet_perf_core_is_deag_mode() &&
+-	    pkt_info->frag_desc->hdr_ptr !=
+-	    rmnet_frag_data_ptr(pkt_info->frag_desc)) {
+-		ip_pkt_len = skb_frag_size(&pkt_info->frag_desc->frag);
+-		ip_pkt_len += pkt_info->frag_desc->ip_len;
+-		ip_pkt_len += pkt_info->frag_desc->trans_len;
+-	}
+-
+ 	if (pkt_info->ip_proto == 4) {
+ 		struct iphdr *iph;
+@@ -632,12 +542,4 @@
+ 		pkt_info->ip_len = iph->ihl * 4;
+ 		pkt_info->trans_proto = iph->protocol;
+-
+-		if (!rmnet_perf_core_is_deag_mode()) {
+-			pkt_info->frag_desc->hdrs_valid = 1;
+-			pkt_info->frag_desc->ip_proto = 4;
+-			pkt_info->frag_desc->ip_len = pkt_info->ip_len;
+-			pkt_info->frag_desc->trans_proto =
+-				pkt_info->trans_proto;
+-		}
+ 	} else if (pkt_info->ip_proto == 6) {
+ 		struct ipv6hdr *ip6h;
+@@ -651,13 +553,7 @@
+ 
+ 		/* Dive down the header chain */
+-		if (!rmnet_perf_core_is_deag_mode())
+-			len = rmnet_frag_ipv6_skip_exthdr(pkt_info->frag_desc,
+-							  offset +
+-							  sizeof(*ip6h),
+-							  &protocol, &frag_off);
+-		else
+-			len = ipv6_skip_exthdr(pkt_info->skb,
+-					       offset + sizeof(*ip6h),
+-					       &protocol, &frag_off);
++		len = ipv6_skip_exthdr(pkt_info->skb,
++				       offset + sizeof(*ip6h),
++				       &protocol, &frag_off);
+ 		if (len < 0) {
+ 			/* Something somewhere has gone horribly wrong...
+@@ -688,12 +584,4 @@
+ 		pkt_info->ip_len = (u16)len;
+ 		pkt_info->trans_proto = protocol;
+-
+-		if (!rmnet_perf_core_is_deag_mode()) {
+-			pkt_info->frag_desc->hdrs_valid = 1;
+-			pkt_info->frag_desc->ip_proto = 6;
+-			pkt_info->frag_desc->ip_len = pkt_info->ip_len;
+-			pkt_info->frag_desc->trans_proto =
+-				pkt_info->trans_proto;
+-		}
+ 	} else {
+ 		/* Not a valid IP packet */
+@@ -708,6 +596,4 @@
+ 		pkt_info->trans_hdr.tp = tp;
+ 
+-		if (!rmnet_perf_core_is_deag_mode())
+-			pkt_info->frag_desc->trans_len = pkt_info->trans_len;
+ 	} else if (pkt_info->trans_proto == IPPROTO_UDP) {
+ 		struct udphdr *up;
+@@ -717,10 +603,6 @@
+ 		pkt_info->trans_hdr.up = up;
+ 
+-		if (!rmnet_perf_core_is_deag_mode())
+-			pkt_info->frag_desc->trans_len = pkt_info->trans_len;
+ 	} else {
+ 		/* Not a protocol we can optimize */
+-		if (!rmnet_perf_core_is_deag_mode())
+-			pkt_info->frag_desc->hdrs_valid = 0;
+ 
+ 		goto done;
+@@ -737,6 +619,4 @@
+ 	if (mismatch) {
+ 		rmnet_perf_qmap_size_mismatch++;
+-		if (!rmnet_perf_core_is_deag_mode())
+-			pkt_info->frag_desc->hdrs_valid = 0;
+ 	}
+ 
+@@ -767,37 +647,4 @@
+ 	return rmnet_perf_core_dissect_pkt(skb->data, pkt_info, offset,
+ 					   pkt_len, skip_hash, len_mismatch);
+-}
+-
+-/* rmnet_perf_core_dissect_desc() - Extract packet header metadata for easier
+- * lookup later
+- * @frag_desc: the descriptor to analyze
+- * @pkt_info: struct to fill in
+- * @offset: offset from start of descriptor payload to the IP header
+- * @pkt_len: length of the packet
+- * @skip_hash: set to false if rmnet_perf can calculate the hash, true otherwise
+- * @len_mismatch: set tp true if there is a mismatch between the IP length and
+- * the QMAP length of the packet
+- *
+- * Return:
+- *		- true if packet needs to be flushed out immediately
+- *		- false if rmnet_perf can potentially optimize
+- **/
+-
+-bool rmnet_perf_core_dissect_desc(struct rmnet_frag_descriptor *frag_desc,
+-				  struct rmnet_perf_pkt_info *pkt_info,
+-				  int offset, u16 pkt_len, bool *skip_hash,
+-				  bool *len_mismatch)
+-{
+-	u8 *payload = frag_desc->hdr_ptr;
+-
+-	/* If this was segmented, the headers aren't in the pkt_len. Add them
+-	 * back for consistency.
+-	 */
+-	if (payload != rmnet_frag_data_ptr(frag_desc))
+-		pkt_len += frag_desc->ip_len + frag_desc->trans_len;
+-
+-	pkt_info->frag_desc = frag_desc;
+-	return rmnet_perf_core_dissect_pkt(payload, pkt_info, offset, pkt_len,
+-					   skip_hash, len_mismatch);
+ }
+ 
+@@ -846,63 +693,4 @@
+ flush:
+ 	rmnet_perf_core_flush_curr_pkt(pkt_info, pkt_len, false, skip_hash);
+-}
+-
+-/* rmnet_perf_core_desc_entry() - Entry point for rmnet_perf's non-deag logic
+- * @skb: the incoming skb from core driver
+- * @port: the rmnet_perf struct from core driver
+- *
+- * Return:
+- *		- void
+- **/
+-void rmnet_perf_core_desc_entry(struct rmnet_frag_descriptor *frag_desc,
+-				struct rmnet_port *port)
+-{
+-	struct rmnet_perf_pkt_info pkt_info;
+-	struct rmnet_perf *perf = rmnet_perf_config_get_perf();
+-	u16 pkt_len = skb_frag_size(&frag_desc->frag);
+-	bool skip_hash = true;
+-	bool len_mismatch = false;
+-
+-	rmnet_perf_core_grab_lock();
+-	perf->rmnet_port = port;
+-	memset(&pkt_info, 0, sizeof(pkt_info));
+-	if (rmnet_perf_core_dissect_desc(frag_desc, &pkt_info, 0, pkt_len,
+-					 &skip_hash, &len_mismatch)) {
+-		rmnet_perf_core_non_ip_count++;
+-		rmnet_recycle_frag_descriptor(frag_desc, port);
+-		rmnet_perf_core_release_lock();
+-		return;
+-	}
+-
+-	/* We know the packet is an IP packet now */
+-	rmnet_perf_core_pre_ip_count++;
+-	if (skip_hash) {
+-		goto flush;
+-	} else if (len_mismatch) {
+-		/* Flush everything in the hash to avoid OOO */
+-		rmnet_perf_opt_flush_flow_by_hash(pkt_info.hash_key);
+-		goto flush;
+-	}
+-
+-	/* Skip packets with bad checksums.
+-	 * This check is delayed here to allow packets that won't be
+-	 * checksummed by hardware (non-TCP/UDP data, fragments, padding) to be
+-	 * flushed by the above checks. This ensures that we report statistics
+-	 * correctly (i.e. rmnet_perf_frag_flush increases for each fragment),
+-	 * and don't report packets with valid checksums that weren't offloaded
+-	 * as "bad checksum" packets.
+-	 */
+-	if (!frag_desc->csum_valid)
+-		goto flush;
+-
+-	if (!rmnet_perf_opt_ingress(&pkt_info))
+-		goto flush;
+-
+-	rmnet_perf_core_release_lock();
+-	return;
+-
+-flush:
+-	rmnet_perf_core_flush_curr_pkt(&pkt_info, pkt_len, false, skip_hash);
+-	rmnet_perf_core_release_lock();
+ }
+ 
+@@ -1044,6 +832,5 @@
+ 	 * then we can flush everything
+ 	 */
+-	if (port->data_format == RMNET_INGRESS_FORMAT_DL_MARKER_V2 ||
+-	    !bm_state->callbacks_valid || !rmnet_perf_core_bm_flush_on ||
++	if (!bm_state->callbacks_valid || !rmnet_perf_core_bm_flush_on ||
+ 	    (int) bm_state->expect_packets <= 0) {
+ 		rmnet_perf_opt_flush_all_flow_nodes();
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_core.h
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_core.h
+@@ -13,5 +13,4 @@
+ #include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_config.h>
+ #include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_map.h>
+-#include <../drivers/net/ethernet/qualcomm/rmnet/rmnet_descriptor.h>
+ 
+ #ifndef _RMNET_PERF_CORE_H_
+@@ -66,8 +65,5 @@
+ 
+ 	/* The base packet itself */
+-	union {
+-		struct sk_buff *skb;
+-		struct rmnet_frag_descriptor *frag_desc;
+-	};
++	struct sk_buff *skb;
+ };
+ 
+@@ -141,5 +137,4 @@
+ void rmnet_perf_core_ps_on(void *port);
+ void rmnet_perf_core_ps_off(void *port);
+-bool rmnet_perf_core_is_deag_mode(void);
+ void rmnet_perf_core_set_ingress_hook(void);
+ void rmnet_perf_core_reset_recycled_skb(struct sk_buff *skb);
+@@ -147,5 +142,4 @@
+ void rmnet_perf_core_free_held_skbs(void);
+ void rmnet_perf_core_send_skb(struct sk_buff *skb, struct rmnet_endpoint *ep);
+-void rmnet_perf_core_send_desc(struct rmnet_frag_descriptor *frag_desc);
+ void rmnet_perf_core_flush_curr_pkt(struct rmnet_perf_pkt_info *pkt_info,
+ 				    u16 packet_len, bool flush_shs,
+@@ -153,14 +147,6 @@
+ int rmnet_perf_core_deaggregate(struct sk_buff *skb,
+ 				 struct rmnet_port *port);
+-void rmnet_perf_core_desc_entry(struct rmnet_frag_descriptor *frag_desc,
+-				struct rmnet_port *port);
+ u32 rmnet_perf_core_compute_flow_hash(struct rmnet_perf_pkt_info *pkt_info);
+ void rmnet_perf_core_flush_single_gro_flow(u32 hash_key);
+-void
+-rmnet_perf_core_handle_map_control_end_v2(struct rmnet_map_dl_ind_trl *dltrl,
+-				struct rmnet_map_control_command_header *qcmd);
+-void
+-rmnet_perf_core_handle_map_control_start_v2(struct rmnet_map_dl_ind_hdr *dlhdr,
+-				struct rmnet_map_control_command_header *qcmd);
+ void
+ rmnet_perf_core_handle_map_control_end(struct rmnet_map_dl_ind_trl *dltrl);
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_opt.c
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_opt.c
+@@ -287,49 +287,4 @@
+ }
+ 
+-/* rmnet_perf_opt_add_flow_subfrags() - Associates the frag descriptor held by
+- *		the flow_node to the main descriptor
+- * @flow_node: opt structure containing packet we are allocating for
+- *
+- * Return:
+- *		- void
+- **/
+-
+-static void
+-rmnet_perf_opt_add_flow_subfrags(struct rmnet_perf_opt_flow_node *flow_node)
+-{
+-	struct rmnet_perf *perf = rmnet_perf_config_get_perf();
+-	struct rmnet_perf_opt_pkt_node *pkt_list;
+-	struct rmnet_frag_descriptor *head_frag;
+-	u8 i;
+-
+-	pkt_list = flow_node->pkt_list;
+-	head_frag = pkt_list[0].frag_desc;
+-
+-	/* GSO segs might not be initialized yet (i.e. csum offload,
+-	 * RSB/RSC frames with only 1 packet, etc)
+-	 */
+-	if (!head_frag->gso_segs)
+-		head_frag->gso_segs = 1;
+-
+-	head_frag->gso_size = flow_node->gso_len;
+-
+-	for (i = 1; i < flow_node->num_pkts_held; i++) {
+-		struct rmnet_frag_descriptor *new_frag;
+-
+-		new_frag = pkt_list[i].frag_desc;
+-		/* Pull headers if they're there */
+-		if (new_frag->hdr_ptr == rmnet_frag_data_ptr(new_frag)) {
+-			if (!rmnet_frag_pull(new_frag, perf->rmnet_port,
+-					     flow_node->ip_len +
+-					     flow_node->trans_len))
+-				continue;
+-		}
+-
+-		/* Move the fragment onto the subfrags list */
+-		list_move_tail(&new_frag->list, &head_frag->sub_frags);
+-		head_frag->gso_segs += (new_frag->gso_segs) ?: 1;
+-	}
+-}
+-
+ /* rmnet_perf_opt_alloc_flow_skb() - Allocate a new SKB for holding flow node
+  *		data
+@@ -549,22 +504,13 @@
+ {
+ 	if (flow_node->num_pkts_held) {
+-		if (!rmnet_perf_core_is_deag_mode()) {
+-			struct rmnet_frag_descriptor *frag_desc;
+-
+-			rmnet_perf_opt_add_flow_subfrags(flow_node);
+-			frag_desc = flow_node->pkt_list[0].frag_desc;
+-			frag_desc->hash = flow_node->hash_value;
+-			rmnet_perf_core_send_desc(frag_desc);
++		struct sk_buff *skb;
++
++		skb = rmnet_perf_opt_make_flow_skb(flow_node);
++		if (skb) {
++			rmnet_perf_opt_flow_skb_fixup(skb, flow_node);
++			rmnet_perf_core_send_skb(skb, flow_node->ep);
+ 		} else {
+-			struct sk_buff *skb;
+-
+-			skb = rmnet_perf_opt_make_flow_skb(flow_node);
+-			if (skb) {
+-				rmnet_perf_opt_flow_skb_fixup(skb, flow_node);
+-				rmnet_perf_core_send_skb(skb, flow_node->ep);
+-			} else {
+-				rmnet_perf_opt_oom_drops +=
+-					flow_node->num_pkts_held;
+-			}
++			rmnet_perf_opt_oom_drops +=
++				flow_node->num_pkts_held;
+ 		}
+ 
+@@ -653,12 +599,5 @@
+ 	flow_node->num_pkts_held++;
+ 
+-	/* Set appropriate data pointers based on mode */
+-	if (!rmnet_perf_core_is_deag_mode()) {
+-		pkt_node->frag_desc = pkt_info->frag_desc;
+-		pkt_node->data_start = rmnet_frag_data_ptr(pkt_info->frag_desc);
+-		pkt_node->data_start += header_len;
+-	} else {
+-		pkt_node->data_start = (unsigned char *)iph + header_len;
+-	}
++	pkt_node->data_start = (unsigned char *)iph + header_len;
+ 
+ 	if (pkt_info->first_packet) {
+@@ -672,10 +611,5 @@
+ 		flow_node->trans_len = pkt_info->trans_len;
+ 		flow_node->hash_value = pkt_info->hash_key;
+-		/* Use already stamped gso_size if available */
+-		if (!rmnet_perf_core_is_deag_mode() &&
+-		    pkt_info->frag_desc->gso_size)
+-			flow_node->gso_len = pkt_info->frag_desc->gso_size;
+-		else
+-			flow_node->gso_len = payload_len;
++		flow_node->gso_len = payload_len;
+ 
+ 		if (ip_version == 0x04) {
+@@ -697,12 +631,5 @@
+ 		/* Set initial TCP SEQ number */
+ 		if (pkt_info->trans_proto == IPPROTO_TCP) {
+-			if (pkt_info->frag_desc &&
+-			    pkt_info->frag_desc->tcp_seq_set) {
+-				__be32 seq = pkt_info->frag_desc->tcp_seq;
+-
+-				flow_node->next_seq = ntohl(seq);
+-			} else {
+-				flow_node->next_seq = ntohl(tp->seq);
+-			}
++			flow_node->next_seq = ntohl(tp->seq);
+ 		}
+ 
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_opt.h
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_opt.h
+@@ -23,5 +23,4 @@
+ 	unsigned char *header_start;
+ 	unsigned char *data_start;
+-	struct rmnet_frag_descriptor *frag_desc;
+ 	u16 data_len;
+ };
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_tcp_opt.c
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_tcp_opt.c
+@@ -97,13 +97,5 @@
+ 	u16 gso_len;
+ 
+-	/* Use any previous GRO information, if present */
+-	if (pkt_info->frag_desc && pkt_info->frag_desc->gso_size)
+-		gso_len = pkt_info->frag_desc->gso_size;
+-	else
+-		gso_len = pkt_info->payload_len;
+-
+-	/* Use stamped TCP SEQ number if we have it */
+-	if (pkt_info->frag_desc && pkt_info->frag_desc->tcp_seq_set)
+-		tcp_seq = ntohl(pkt_info->frag_desc->tcp_seq);
++	gso_len = pkt_info->payload_len;
+ 
+ 	/* 1. check ordering */
+--- a/techpack/data/drivers/rmnet/perf/rmnet_perf_udp_opt.c
++++ b/techpack/data/drivers/rmnet/perf/rmnet_perf_udp_opt.c
+@@ -69,9 +69,5 @@
+ 	u16 gso_len;
+ 
+-	/* Use any previous GRO information, if present */
+-	if (pkt_info->frag_desc && pkt_info->frag_desc->gso_size)
+-		gso_len = pkt_info->frag_desc->gso_size;
+-	else
+-		gso_len = pkt_info->payload_len;
++	gso_len = pkt_info->payload_len;
+ 
+ 	/* 1. validate length */
+--- a/techpack/data/drivers/rmnet/shs/rmnet_shs.h
++++ b/techpack/data/drivers/rmnet/shs/rmnet_shs.h
+@@ -311,8 +311,4 @@
+ int rmnet_shs_chk_and_flush_node(struct rmnet_shs_skbn_s *node,
+ 				 u8 force_flush, u8 ctxt);
+-void rmnet_shs_dl_hdr_handler_v2(struct rmnet_map_dl_ind_hdr *dlhdr,
+-			      struct rmnet_map_control_command_header *qcmd);
+-void rmnet_shs_dl_trl_handler_v2(struct rmnet_map_dl_ind_trl *dltrl,
+-			      struct rmnet_map_control_command_header *qcmd);
+ void rmnet_shs_dl_hdr_handler(struct rmnet_map_dl_ind_hdr *dlhdr);
+ void rmnet_shs_dl_trl_handler(struct rmnet_map_dl_ind_trl *dltrl);
+--- a/techpack/data/drivers/rmnet/shs/rmnet_shs_config.c
++++ b/techpack/data/drivers/rmnet/shs/rmnet_shs_config.c
+@@ -149,15 +149,8 @@
+ 			rmnet_shs_cfg.dl_mrk_ind_cb.priority =
+ 				RMNET_SHS;
+-			if (port->data_format & RMNET_INGRESS_FORMAT_DL_MARKER_V2) {
+-				rmnet_shs_cfg.dl_mrk_ind_cb.dl_hdr_handler_v2 =
+-					&rmnet_shs_dl_hdr_handler_v2;
+-				rmnet_shs_cfg.dl_mrk_ind_cb.dl_trl_handler_v2 =
+-					&rmnet_shs_dl_trl_handler_v2;
+-			} else {
+-				rmnet_shs_cfg.dl_mrk_ind_cb.dl_hdr_handler =
+-					&rmnet_shs_dl_hdr_handler;
+-				rmnet_shs_cfg.dl_mrk_ind_cb.dl_trl_handler =
+-					&rmnet_shs_dl_trl_handler;
+-			}
++			rmnet_shs_cfg.dl_mrk_ind_cb.dl_hdr_handler =
++				&rmnet_shs_dl_hdr_handler;
++			rmnet_shs_cfg.dl_mrk_ind_cb.dl_trl_handler =
++				&rmnet_shs_dl_trl_handler;
+ 			rmnet_shs_cfg.rmnet_idl_ind_cb.ps_on_handler =
+ 					&rmnet_shs_ps_on_hdlr;
+--- a/techpack/data/drivers/rmnet/shs/rmnet_shs_freq.c
++++ b/techpack/data/drivers/rmnet/shs/rmnet_shs_freq.c
+@@ -52,6 +52,4 @@
+ 						     boost->freq_floor,
+ 						     MAX_FREQ);
+-			trace_rmnet_freq_update(cpu, policy->min,
+-						policy->max);
+ 		}
+ 		break;
+@@ -101,5 +99,4 @@
+ 		boost->freq_floor = BOOST_FREQ;
+ 		boost->freq_ceil = MAX_FREQ;
+-		trace_rmnet_freq_boost(i, boost->freq_floor);
+ 	}
+ 
+@@ -123,5 +120,4 @@
+ 		boost->freq_floor = MIN_FREQ;
+ 		boost->freq_ceil = MAX_FREQ;
+-		trace_rmnet_freq_reset(i, boost->freq_floor);
+ 	}
+ 	if (work_pending(&boost_cpu))
+--- a/techpack/data/drivers/rmnet/shs/rmnet_shs_main.c
++++ b/techpack/data/drivers/rmnet/shs/rmnet_shs_main.c
+@@ -204,6 +204,6 @@
+ {
+ 	int ret_val = 0;
+-	struct iphdr *ip4h;
+-	struct ipv6hdr *ip6h;
++	struct iphdr *ip4h, buf_ip4h;
++	struct ipv6hdr *ip6h, buf_ip6h;
+ 
+ 	/* This only applies to linear SKBs */
+@@ -253,5 +253,7 @@
+ 		switch (skb->protocol) {
+ 		case htons(ETH_P_IP):
+-			ip4h = (struct iphdr *)rmnet_map_data_ptr(skb);
++			ip4h = skb_header_pointer(skb, 0, sizeof(*ip4h), &buf_ip4h);
++			if (!ip4h)
++				break;
+ 
+ 			if (!(ntohs(ip4h->frag_off) & IP_MF) &&
+@@ -274,5 +276,7 @@
+ 
+ 		case htons(ETH_P_IPV6):
+-			ip6h = (struct ipv6hdr *)rmnet_map_data_ptr(skb);
++			ip6h = skb_header_pointer(skb, 0, sizeof(*ip6h), &buf_ip6h);
++			if (!ip6h)
++				break;
+ 
+ 			if (!(ip6h->nexthdr == NEXTHDR_FRAGMENT) &&
+@@ -339,6 +343,6 @@
+ {
+ 	int ret_val = 0;
+-	struct iphdr *ip4h;
+-	struct ipv6hdr *ip6h;
++	struct iphdr *ip4h, buf_ip4h;
++	struct ipv6hdr *ip6h, buf_ip6h;
+ 
+ 	if (!skb_is_nonlinear(skb)) {
+@@ -359,10 +363,14 @@
+ 		switch (skb->protocol) {
+ 		case htons(ETH_P_IP):
+-			ip4h = (struct iphdr *)rmnet_map_data_ptr(skb);
++			ip4h = skb_header_pointer(skb, 0, sizeof(*ip4h), &buf_ip4h);
++			if (!ip4h)
++				break;
+ 			if (ip4h->protocol == IPPROTO_TCP)
+ 				ret_val = 1;
+ 			break;
+ 		case htons(ETH_P_IPV6):
+-			ip6h = (struct ipv6hdr *)rmnet_map_data_ptr(skb);
++			ip6h = skb_header_pointer(skb, 0, sizeof(*ip6h), &buf_ip6h);
++			if (!ip6h)
++				break;
+ 			if (ip6h->nexthdr == IPPROTO_TCP)
+ 				ret_val = 1;
+@@ -1599,10 +1607,4 @@
+ }
+ 
+-void rmnet_shs_dl_hdr_handler_v2(struct rmnet_map_dl_ind_hdr *dlhdr,
+-			      struct rmnet_map_control_command_header *qcmd)
+-{
+-	rmnet_shs_dl_hdr_handler(dlhdr);
+-}
+-
+ void rmnet_shs_dl_hdr_handler(struct rmnet_map_dl_ind_hdr *dlhdr)
+ {
+@@ -1623,10 +1625,4 @@
+  * receiving a DL trailer marker
+  */
+-void rmnet_shs_dl_trl_handler_v2(struct rmnet_map_dl_ind_trl *dltrl,
+-			      struct rmnet_map_control_command_header *qcmd)
+-{
+-	rmnet_shs_dl_trl_handler(dltrl);
+-}
+-
+ void rmnet_shs_dl_trl_handler(struct rmnet_map_dl_ind_trl *dltrl)
+ {
+@@ -1716,6 +1712,6 @@
+ 				    struct rmnet_shs_skbn_s *node_p)
+ {
+-	struct iphdr *ip4h;
+-	struct ipv6hdr *ip6h;
++	struct iphdr *ip4h, buf_ip4h;
++	struct ipv6hdr *ip6h, buf_ip6h;
+ 
+ 	if (!skb_is_nonlinear(skb)) {
+@@ -1733,9 +1729,13 @@
+ 		switch (skb->protocol) {
+ 		case htons(ETH_P_IP):
+-			ip4h = (struct iphdr *)rmnet_map_data_ptr(skb);
++			ip4h = skb_header_pointer(skb, 0, sizeof(*ip4h), &buf_ip4h);
++			if (!ip4h)
++				break;
+ 			node_p->skb_tport_proto = ip4h->protocol;
+ 			break;
+ 		case htons(ETH_P_IPV6):
+-			ip6h = (struct ipv6hdr *)rmnet_map_data_ptr(skb);
++			ip6h = skb_header_pointer(skb, 0, sizeof(*ip6h), &buf_ip6h);
++			if (!ip6h)
++				break;
+ 			node_p->skb_tport_proto = ip6h->nexthdr;
+ 			break;
+--- a/techpack/data/drivers/rmnet/shs/rmnet_shs_wq_mem.c
++++ b/techpack/data/drivers/rmnet/shs/rmnet_shs_wq_mem.c
+@@ -912,8 +912,4 @@
+ 		rm_err("SHS_NETDEV: ep %u has mux_id = %u \n", count,
+ 		       priv->mux_id);
+-		rm_err("SHS_NETDEV: ep %u has ip_miss = %lu \n", count,
+-		       priv->stats.coal.close.ip_miss);
+-		rm_err("SHS_NETDEV: ep %u has coal_rx_pkts = %lu \n", count,
+-		       priv->stats.coal.coal_pkts);
+ 		rm_err("SHS_NETDEV: ep %u has udp_rx_bps = %lu \n", count,
+ 		       ep->udp_rx_bps);
+@@ -921,11 +917,4 @@
+ 		       ep->tcp_rx_bps);
+ 
+-		/* Set netdev name and ip mismatch count */
+-		rmnet_shs_wq_netdev_usr[idx].coal_ip_miss = priv->stats.coal.close.ip_miss;
+-		rmnet_shs_wq_netdev_usr[idx].hw_evict = priv->stats.coal.close.hw_evict;
+-		rmnet_shs_wq_netdev_usr[idx].coal_tcp = priv->stats.coal.coal_tcp;
+-		rmnet_shs_wq_netdev_usr[idx].coal_tcp_bytes = priv->stats.coal.coal_tcp_bytes;
+-		rmnet_shs_wq_netdev_usr[idx].coal_udp = priv->stats.coal.coal_udp;
+-		rmnet_shs_wq_netdev_usr[idx].coal_udp_bytes = priv->stats.coal.coal_udp_bytes;
+ 		rmnet_shs_wq_netdev_usr[idx].mux_id = priv->mux_id;
+ 		strlcpy(rmnet_shs_wq_netdev_usr[idx].name,
+@@ -933,6 +922,4 @@
+ 			sizeof(rmnet_shs_wq_netdev_usr[idx].name));
+ 
+-		/* Set rx pkt from netdev stats */
+-		rmnet_shs_wq_netdev_usr[idx].coal_rx_pkts = priv->stats.coal.coal_pkts;
+ 		rmnet_shs_wq_netdev_usr[idx].tcp_rx_bps = ep->tcp_rx_bps;
+ 		rmnet_shs_wq_netdev_usr[idx].udp_rx_bps = ep->udp_rx_bps;
+--- a/drivers/staging/qcacld-3.0/core/pld/src/pld_snoc.c
++++ b/drivers/staging/qcacld-3.0/core/pld/src/pld_snoc.c
+@@ -31,19 +31,11 @@
+ 
+ #ifdef CONFIG_PLD_SNOC_ICNSS
+-/**
+- *
+- *pld_snoc_idle_restart_cb() - Perform idle restart
+- * @pdev: platform device
+- *
+- *This function will be called if there is an idle restart request
+- *
+- * Return: int
+- **/
+-static int pld_snoc_idle_restart_cb(struct device *dev)
+-{
+-	struct pld_context *pld_context;
+-
+-	pld_context = pld_get_global_context();
+-	if (pld_context->ops->idle_restart)
++/* 旧版 ICNSS 没有空闲回调，直接调用 SNOC 驱动的重启入口。 */
++int pld_snoc_idle_restart(struct device *dev)
++{
++	struct pld_context *pld_context;
++
++	pld_context = pld_get_global_context();
++	if (pld_context && pld_context->ops && pld_context->ops->idle_restart)
+ 		return pld_context->ops->idle_restart(dev, PLD_BUS_TYPE_SNOC);
+ 
+@@ -51,19 +43,11 @@
+ }
+ 
+-/**
+- * pld_snoc_idle_shutdown_cb() - Perform idle shutdown
+- * @pdev: PCIE device
+- * @id: PCIE device ID
+- *
+- * This function will be called if there is an idle shutdown request
+- *
+- * Return: int
+- */
+-static int pld_snoc_idle_shutdown_cb(struct device *dev)
+-{
+-	struct pld_context *pld_context;
+-
+-	pld_context = pld_get_global_context();
+-	if (pld_context->ops->shutdown)
++/* 旧版 ICNSS 没有空闲回调，直接调用 SNOC 驱动的关闭入口。 */
++int pld_snoc_idle_shutdown(struct device *dev)
++{
++	struct pld_context *pld_context;
++
++	pld_context = pld_get_global_context();
++	if (pld_context && pld_context->ops && pld_context->ops->idle_shutdown)
+ 		return pld_context->ops->idle_shutdown(dev, PLD_BUS_TYPE_SNOC);
+ 
+@@ -394,6 +378,4 @@
+ 	.resume_noirq = pld_snoc_resume_noirq,
+ 	.uevent = pld_snoc_uevent,
+-	.idle_restart  = pld_snoc_idle_restart_cb,
+-	.idle_shutdown = pld_snoc_idle_shutdown_cb,
+ };
+ 
+--- a/drivers/staging/qcacld-3.0/core/pld/src/pld_snoc.h
++++ b/drivers/staging/qcacld-3.0/core/pld/src/pld_snoc.h
+@@ -362,13 +362,6 @@
+ }
+ 
+-static inline int pld_snoc_idle_restart(struct device *dev)
+-{
+-	return icnss_idle_restart(dev);
+-}
+-
+-static inline int pld_snoc_idle_shutdown(struct device *dev)
+-{
+-	return icnss_idle_shutdown(dev);
+-}
+-#endif
+-#endif
++int pld_snoc_idle_restart(struct device *dev);
++int pld_snoc_idle_shutdown(struct device *dev);
++#endif
++#endif
+--- a/techpack/audio/asoc/sm8150.c
++++ b/techpack/audio/asoc/sm8150.c
+@@ -7240,6 +7240,4 @@
+ 	{ .compatible = "qcom,sm8150-asoc-snd-stub",
+ 	  .data = "stub_codec"},
+-	{ .compatible = "qcom,sm8150-asoc-snd-hana55",
+-	  .data = "tavil_codec"},
+ 	{},
+ };
