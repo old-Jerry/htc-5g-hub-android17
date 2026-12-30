@@ -60,6 +60,7 @@ endif
 
 # 保持原厂 64 位 LA.UM.7.1.r1 显示/视频/音频/IPA 硬件路由栈 ABI 一致，仅启用通用 WLAN/Bootctrl/Memtrack 命名空间。
 BOARD_USES_ADRENO := true
+TARGET_USES_HARDWARE_QCOM_WLAN := false
 PRODUCT_SOONG_NAMESPACES += \
     hardware/qcom-caf/bootctrl \
     hardware/qcom-caf/common/memtrack \

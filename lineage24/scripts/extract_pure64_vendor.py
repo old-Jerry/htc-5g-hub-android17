@@ -60,7 +60,12 @@ REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/andro
             "lib64/mediadrm/libdrmclearkeyplugin.so", "lib64/soundfx/libaudiopreprocessing.so",
             "lib64/soundfx/libbundlewrapper.so", "lib64/soundfx/libdownmix.so", "lib64/soundfx/libdynproc.so",
             "lib64/soundfx/libeffectproxy.so", "lib64/soundfx/libldnhncr.so", "lib64/soundfx/libreverbwrapper.so",
-            "lib64/soundfx/libvisualizer.so", "lib64/vendor.qti.hardware.camera.device@1.0.so",
+            "lib64/soundfx/libvisualizer.so", "lib64/vendor.display.config@1.0.so",
+            "lib64/vendor.display.config@1.1.so", "lib64/vendor.display.config@1.2.so",
+            "lib64/vendor.display.config@1.3.so", "lib64/vendor.display.config@1.4.so",
+            "lib64/vendor.display.config@1.5.so", "lib64/vendor.display.config@1.6.so",
+            "lib64/vendor.display.config@1.7.so", "lib64/vendor.display.config@1.8.so",
+            "lib64/vendor.qti.hardware.camera.device@1.0.so",
             "lib64/vendor.qti.hardware.perf@1.0.so", "lib64/vendor.qti.hardware.wifi.hostapd@1.0.so",
             "lib64/vendor.qti.hardware.wifi.supplicant@2.0.so", "lib64/vendor.qti.hardware.wifi@1.0.so"}
 # 这些接口由设备树或原生 AIDL 服务声明，避免两个清单同时注册或保留已废弃接口。
