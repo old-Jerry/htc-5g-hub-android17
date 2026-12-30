@@ -13,6 +13,7 @@ PRODUCT_PACKAGES += android.hardware.audio.service android.hardware.audio@7.0-im
 # 原厂 ipacm 和音频主库所需的外部依赖。
 PRODUCT_PACKAGES += android.hardware.tetheroffload.config@1.0.vendor \
     android.hardware.tetheroffload.control@1.0.vendor libaudioroute.vendor
+RTX_RADIO_BRIDGE ?= rtx_radio_hal_14_bridge
 PRODUCT_PACKAGES += $(RTX_RADIO_BRIDGE) $(RTX_C2_SERVICE)
 
 $(call soong_config_set_bool,android_hardware_audio,run_64bit,true)

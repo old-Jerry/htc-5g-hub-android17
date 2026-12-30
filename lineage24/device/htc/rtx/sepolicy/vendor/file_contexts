@@ -1,1 +1,2 @@
 /sys/devices/.*power_supply/battery/(charger_control|battery_charging_enabled) u:object_r:sysfs_batteryinfo:s0
+/(vendor|system/vendor)/bin/hw/rtx_radio_hal_14_bridge u:object_r:hal_radio_default_exec:s0

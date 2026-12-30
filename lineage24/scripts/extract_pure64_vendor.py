@@ -24,7 +24,7 @@ REPLACED = {"etc/permissions/handheld_core_hardware.xml", "etc/permissions/andro
 # 这些接口由设备树声明，避免两个清单同时注册。
 OWNED = {"android.hardware." + s for s in (
     "audio", "audio.effect", "camera.provider", "cas", "media.omx", "gnss",
-    "tetheroffload.config", "tetheroffload.control")}
+    "radio", "radio.config", "tetheroffload.config", "tetheroffload.control")}
 
 
 def elf(path):

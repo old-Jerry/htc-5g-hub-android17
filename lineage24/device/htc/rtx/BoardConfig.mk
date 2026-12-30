@@ -41,6 +41,10 @@ BOARD_MKBOOTIMG_ARGS += --tags_offset $(BOARD_KERNEL_TAGS_OFFSET) --second_offse
 BOARD_KERNEL_CMDLINE := androidboot.hardware=htc_rtx androidboot.memcg=1 lpm_levels.sleep_disabled=1
 BOARD_KERNEL_CMDLINE += video=vfb:640x400,bpp=32,memsize=3072000 service_locator.enable=1 swiotlb=2048
 BOARD_KERNEL_CMDLINE += firmware_class.path=/vendor/firmware_mnt/image loop.max_part=7 androidboot.usbcontroller=a600000.dwc3
+BOARD_KERNEL_CMDLINE += dm_verity.prefetch_min_size=0 module_blacklist=wil6210
+ifneq ($(RTX_DISABLE_SDX50M),)
+BOARD_KERNEL_CMDLINE += rtx.disable_sdx50m=1
+endif
 BOARD_KERNEL_IMAGE_NAME := Image.lz4-dtb
 TARGET_KERNEL_SOURCE := kernel/htc/rtx
 TARGET_KERNEL_CONFIG := vendor/sm8150-perf_defconfig
@@ -70,7 +74,8 @@ DEVICE_MANIFEST_FILE := $(DEVICE_PATH)/vintf/manifest.xml
 DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
 DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += hardware/qcom-caf/common/vendor_framework_compatibility_matrix.xml
 DEVICE_FRAMEWORK_COMPATIBILITY_MATRIX_FILE += $(DEVICE_PATH)/vintf/framework_compatibility_matrix.xml
-# 只在存在匹配实现时向服务管理器发布可选接口。
+# 默认启用单卡 HIDL Radio 1.4 / RadioConfig 1.1 桥，也可通过 RTX_RADIO_BRIDGE:= 关闭。
+RTX_RADIO_BRIDGE ?= rtx_radio_hal_14_bridge
 ifneq ($(RTX_RADIO_BRIDGE),)
 DEVICE_MANIFEST_FILE += $(DEVICE_PATH)/vintf/radio.xml
 endif
