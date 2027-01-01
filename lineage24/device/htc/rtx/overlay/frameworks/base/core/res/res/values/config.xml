@@ -1,7 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTC 5G Hub (rtx) 核心框架资源覆盖：桌面固定横屏、多网并发、虚拟导航栏、以太网与热插拔 SIM 支持 -->
 <resources>
     <bool name="config_supportAutoRotation">false</bool>
     <bool name="config_allowAllRotations">false</bool>
     <bool name="config_voice_capable">false</bool>
     <bool name="config_sms_capable">true</bool>
     <string name="config_ethernet_iface_regex" translatable="false">eth0</string>
+
+    <!-- HTC 5G Hub 仅配备 5 英寸触控屏与电源键，必须启用屏幕虚拟导航栏 -->
+    <bool name="config_showNavigationBar">true</bool>
+
+    <!-- 插拔外接电源时点亮屏幕 -->
+    <bool name="config_unplugTurnsOnScreen">true</bool>
+
+    <!-- 支持 Nano-SIM 卡热插拔与基带自主驻网恢复 -->
+    <bool name="config_hotswapCapable">true</bool>
+    <bool translatable="false" name="skip_restoring_network_selection">true</bool>
+
+    <!-- 允许蜂窝 4G、Wi-Fi、蓝牙与千兆以太网作为桌面路由中枢同时并存 -->
+    <string-array translatable="false" name="radioAttributes">
+        <item>"1,1"</item>
+        <item>"0,1"</item>
+        <item>"7,1"</item>
+        <item>"9,1"</item>
+    </string-array>
 </resources>

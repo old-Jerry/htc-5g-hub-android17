@@ -1,0 +1,138 @@
+diff --git a/cmds/servicemanager/ServiceManager.cpp b/cmds/servicemanager/ServiceManager.cpp
+index 0697c36..5d0d232 100644
+--- a/cmds/servicemanager/ServiceManager.cpp
++++ b/cmds/servicemanager/ServiceManager.cpp
+@@ -16,6 +16,14 @@
+ 
+ #include "ServiceManager.h"
+ 
++#ifdef VENDORSERVICEMANAGER
++#include <binder/Parcel.h>
++#include <binder/ProcessState.h>
++#include <binder/Stability.h>
++#include <linux/android/binder.h>
++#include <utils/String16.h>
++#endif
++
+ #include <android-base/logging.h>
+ #include <android-base/properties.h>
+ #include <android-base/scopeguard.h>
+@@ -1248,4 +1256,101 @@ void ServiceManager::clear() {
+     mNameToClientCallback.clear();
+ }
+ 
++#ifdef VENDORSERVICEMANAGER
++status_t ServiceManager::onTransact(uint32_t code, const Parcel& data, Parcel* reply,
++                                    uint32_t flags) {
++    // 探测报文头：Android 17 原生客户端偏移 8 字节为 0x564e4452 ('VNDR')；
++    // API 28 闭源客户端（libbinder_v28.so）为 [int32 policy][String16 "android.os.IServiceManager"]。
++    const size_t origPos = data.dataPosition();
++    int32_t policy = 0;
++    int32_t secondWord = 0;
++    int32_t thirdWord = 0;
++    if (data.dataAvail() >= 12 &&
++        data.readInt32(&policy) == OK &&
++        data.readInt32(&secondWord) == OK &&
++        data.readInt32(&thirdWord) == OK) {
++        data.setDataPosition(origPos);
++        if (thirdWord == 0x564e4452 /* 'VNDR' */ || thirdWord == 0x53595354 /* 'SYST' */) {
++            return os::BnServiceManager::onTransact(code, data, reply, flags);
++        }
++        if (secondWord == 26 && thirdWord == 0x006e0061 &&
++            code >= IBinder::FIRST_CALL_TRANSACTION &&
++            code <= IBinder::FIRST_CALL_TRANSACTION + 3) {
++            int32_t skippedPolicy = 0;
++            String16 iface;
++            if (data.readInt32(&skippedPolicy) != OK ||
++                data.readString16(&iface) != OK ||
++                iface != String16("android.os.IServiceManager")) {
++                data.setDataPosition(origPos);
++                return BAD_TYPE;
++            }
++            switch (code) {
++                case IBinder::FIRST_CALL_TRANSACTION + 0: { // API 28 GET_SERVICE_TRANSACTION
++                    String16 name16;
++                    if (data.readString16(&name16) != OK) return BAD_VALUE;
++                    sp<IBinder> out;
++                    (void)getService(String8(name16).c_str(), &out);
++                    return reply ? reply->writeStrongBinder(out) : OK;
++                }
++                case IBinder::FIRST_CALL_TRANSACTION + 1: { // API 28 CHECK_SERVICE_TRANSACTION
++                    String16 name16;
++                    if (data.readString16(&name16) != OK) return BAD_VALUE;
++                    sp<IBinder> out;
++                    (void)checkService(String8(name16).c_str(), &out);
++                    return reply ? reply->writeStrongBinder(out) : OK;
++                }
++                case IBinder::FIRST_CALL_TRANSACTION + 2: { // API 28 ADD_SERVICE_TRANSACTION
++                    String16 name16;
++                    if (data.readString16(&name16) != OK) return BAD_VALUE;
++                    // API 28 writeStrongBinder 仅写入 24 字节 flat_binder_object，无尾随 4 字节 stability
++                    const flat_binder_object* flat = data.readObject(false);
++                    if (flat == nullptr) return BAD_TYPE;
++                    sp<IBinder> binder;
++                    switch (flat->hdr.type) {
++                        case BINDER_TYPE_BINDER:
++                            binder = sp<IBinder>::fromExisting(
++                                    reinterpret_cast<IBinder*>(flat->cookie));
++                            break;
++                        case BINDER_TYPE_HANDLE:
++                            binder = ProcessState::self()->getStrongProxyForHandle(flat->handle);
++                            break;
++                        default:
++                            return BAD_TYPE;
++                    }
++                    if (binder == nullptr) return UNEXPECTED_NULL;
++                    internal::Stability::markCompilationUnit(binder.get());
++                    int32_t allowIsolated = 0;
++                    int32_t dumpPriority = DUMP_FLAG_PRIORITY_DEFAULT;
++                    if (data.readInt32(&allowIsolated) != OK) return BAD_VALUE;
++                    if (data.dataAvail() >= sizeof(int32_t)) {
++                        (void)data.readInt32(&dumpPriority);
++                    }
++                    Status st = addService(String8(name16).c_str(), binder,
++                                           allowIsolated != 0, dumpPriority);
++                    if (!reply) return st.isOk() ? OK : UNKNOWN_ERROR;
++                    return reply->writeInt32(st.isOk() ? 0 : st.exceptionCode());
++                }
++                case IBinder::FIRST_CALL_TRANSACTION + 3: { // API 28 LIST_SERVICES_TRANSACTION
++                    int32_t index = 0;
++                    int32_t dumpPriority = DUMP_FLAG_PRIORITY_ALL;
++                    if (data.readInt32(&index) != OK) return BAD_VALUE;
++                    if (data.dataAvail() >= sizeof(int32_t)) {
++                        (void)data.readInt32(&dumpPriority);
++                    }
++                    std::vector<std::string> list;
++                    Status st = listServices(dumpPriority, &list);
++                    if (!st.isOk() || index < 0 || static_cast<size_t>(index) >= list.size()) {
++                        return BAD_INDEX;
++                    }
++                    return reply ? reply->writeString16(String16(list[index].c_str())) : OK;
++                }
++            }
++        }
++    } else {
++        data.setDataPosition(origPos);
++    }
++    return os::BnServiceManager::onTransact(code, data, reply, flags);
++}
++#endif
++
+ }  // namespace android
+diff --git a/cmds/servicemanager/ServiceManager.h b/cmds/servicemanager/ServiceManager.h
+index 12c8237..45e519b 100644
+--- a/cmds/servicemanager/ServiceManager.h
++++ b/cmds/servicemanager/ServiceManager.h
+@@ -80,6 +80,12 @@ public:
+      */
+     void clear();
+ 
++#ifdef VENDORSERVICEMANAGER
++    // 在 vndservicemanager 中同时兼容 Android 17 "VNDR" 协议头与 API 28 旧版 IServiceManager 报文
++    status_t onTransact(uint32_t code, const Parcel& data, Parcel* reply,
++                        uint32_t flags = 0) override;
++#endif
++
+ protected:
+     virtual void tryStartService(const Access::CallingContext& ctx, const std::string& name);
+ 

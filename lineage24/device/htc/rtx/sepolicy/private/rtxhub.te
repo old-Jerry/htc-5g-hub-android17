@@ -21,6 +21,5 @@ allow rtxhubd system_file:file { rx_file_perms lock };
 allow rtxhubd sysfs:dir r_dir_perms;
 allow rtxhubd sysfs:lnk_file r_file_perms;
 r_dir_file(rtxhubd, sysfs_net)
-type rtxhub_fan, sysfs_type, fs_type;
-r_dir_file(rtxhubd, rtxhub_fan)
-allow rtxhubd rtxhub_fan:file w_file_perms;
+r_dir_file(rtxhubd, sysfs_thermal)
+allow rtxhubd sysfs_thermal:file w_file_perms;

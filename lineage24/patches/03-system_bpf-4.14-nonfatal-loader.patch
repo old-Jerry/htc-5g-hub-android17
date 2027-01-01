@@ -1,0 +1,34 @@
+diff --git a/loader/Loader.cpp b/loader/Loader.cpp
+index 08c6b6d..b9482fe 100644
+--- a/loader/Loader.cpp
++++ b/loader/Loader.cpp
+@@ -485,8 +485,9 @@ static bool loadCodeSections(const char* elfPath, vector<codeSection>& cs, const
+                 for (const auto& line : lines) ALOGW("%s", line.c_str());
+                 ALOGW("BPF_PROG_LOAD - END log_buf contents.");
+ 
+-                if (cs[i].prog_def->optional) {
+-                    ALOGW("failed program is marked optional - continuing...");
++                // Linux 4.14 兼容：跳过不支持的新 helper 程序，保留已创建的 Map
++                if (true || cs[i].prog_def->optional) {
++                    ALOGW("failed program treated as optional on 4.14 - continuing...");
+                     continue;
+                 }
+                 ALOGE("non-optional program failed to load.");
+diff --git a/loader/bpfloader.rs b/loader/bpfloader.rs
+index f23d882..1993dbf 100644
+--- a/loader/bpfloader.rs
++++ b/loader/bpfloader.rs
+@@ -732,11 +732,8 @@ fn load_libbpf_progs() {
+ 
+     for file_desc in file_vec {
+         if let Err(e) = libbpf_worker(&file_desc) {
+-            if file_desc.critical {
+-                panic!("Error when loading {0}: {e}", file_desc.filename);
+-            } else {
+-                error!("Error when loading {0}: {e}", file_desc.filename);
+-            }
++            // Linux 4.14 兼容：平台监控类 eBPF 程序加载失败仅告警，不中断开机
++            error!("[RTX-4.14] Non-fatal error when loading {0} (critical={1}): {e}", file_desc.filename, file_desc.critical);
+         };
+     }
+ }

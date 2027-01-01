@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HTC 5G Hub (rtx) 热点转发配置：关闭 5.4+ 内核专属 eBPF Offload，交由高通 64 位 ipacm (IPA 硬件卸载) + iptables 协同转发 -->
+<resources>
+    <bool translatable="false" name="config_tether_enable_bpf_offload">false</bool>
+    <bool translatable="false" name="config_tether_upstream_automatic">true</bool>
+    <integer translatable="false" name="config_tether_offload_poll_interval">5000</integer>
+    <string-array translatable="false" name="config_tether_wifi_regexs">
+        <item>wlan[0-9]+</item>
+        <item>softap[0-9]+</item>
+        <item>ap[0-9]+</item>
+        <item>ap_br_wlan[0-9]+</item>
+        <item>ap_br_softap[0-9]+</item>
+    </string-array>
+    <string-array translatable="false" name="config_tether_wigig_regexs" />
+</resources>

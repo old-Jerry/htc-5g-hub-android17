@@ -44,7 +44,8 @@ for name in 0001-htc-step84.patch \
     0008-max31760-quiet-log.patch \
     0009-hsphy-resume-power-fix.patch \
     0010-cfg80211-bss-boottime-fix.patch \
-    0011-subsys-initial-offline.patch; do
+    0011-subsys-initial-offline.patch \
+    0012-kernel-ai-privilege-antidetect.patch; do
     p="$port/$name"
     echo "应用补丁 ${p##*/}"
     patch -s -p1 --batch --forward --fuzz=0 < "$p"

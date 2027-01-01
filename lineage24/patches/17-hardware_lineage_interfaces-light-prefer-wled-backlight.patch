@@ -1,0 +1,15 @@
+diff --git a/light/Devices.cpp b/light/Devices.cpp
+index 5ec4619..d9e59fb 100644
+--- a/light/Devices.cpp
++++ b/light/Devices.cpp
+@@ -53,6 +53,10 @@ static std::vector<BacklightDevice> getBacklightDevices() {
+     }
+ 
+     for (const auto& device : kBacklightDevices) {
++        // 当 12-bit 原生 WLED backlight (0..4095) 已就绪时，跳过会抢占 SDE panel_lock 并限幅至 3276 (80%) 的 panel0-backlight 代理节点
++        if (device == "panel0-backlight" && !devices.empty()) {
++            continue;
++        }
+         BacklightDevice backlight(device);
+         if (backlight.isOk()) {
+             LOG(INFO) << "Found backlight device: " << backlight.getName();

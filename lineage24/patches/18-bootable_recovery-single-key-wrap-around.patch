@@ -1,0 +1,23 @@
+diff --git a/recovery_ui/screen_ui.cpp b/recovery_ui/screen_ui.cpp
+index 0dcc4c6..46a1b46 100644
+--- a/recovery_ui/screen_ui.cpp
++++ b/recovery_ui/screen_ui.cpp
+@@ -143,6 +143,8 @@ int TextMenu::Select(int sel) {
+     } else if (static_cast<size_t>(selection_) >= MenuEnd()) {
+       menu_start_ = selection_ - max_display_items_ + 1;
+     }
++  } else {
++    menu_start_ = 0;
+   }
+ 
+   return selection_;
+@@ -1491,7 +1493,8 @@ std::unique_ptr<Menu> ScreenRecoveryUI::CreateMenu(const std::vector<std::string
+   int menu_char_width = MenuCharWidth();
+   int menu_char_height = MenuCharHeight();
+   int menu_cols = (ScreenWidth() - margin_width_*2 - kMenuIndent) / menu_char_width;
+-  bool wrap_selection = !HasThreeButtons() && !HasTouchScreen();
++  // 无音量上键的单键设备即使内核注册了触控节点，按物理单键到底部也必须支持循环回到首项。
++  bool wrap_selection = !HasThreeButtons();
+   return std::make_unique<TextMenu>(wrap_selection, menu_cols, text_headers, text_items,
+                                     initial_selection, menu_char_height, *menu_draw_funcs_);
+ }

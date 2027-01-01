@@ -1,0 +1,67 @@
+diff --git a/init/first_stage_init.cpp b/init/first_stage_init.cpp
+index 8b94699..949bc95 100644
+--- a/init/first_stage_init.cpp
++++ b/init/first_stage_init.cpp
+@@ -114,8 +114,10 @@ void FreeRamdisk(DIR* dir, dev_t dev) {
+ }
+ 
+ bool ForceNormalBoot(const std::string& cmdline, const std::string& bootconfig) {
++    // 兼容 Android 9 旧版 ABL 引导器（BOARD_BOOT_HEADER_VERSION=1）以 skip_initramfs 标记正常启动
+     return bootconfig.find("androidboot.force_normal_boot = \"1\"") != std::string::npos ||
+-           cmdline.find("androidboot.force_normal_boot=1") != std::string::npos;
++           cmdline.find("androidboot.force_normal_boot=1") != std::string::npos ||
++           cmdline.find("skip_initramfs") != std::string::npos;
+ }
+ 
+ static void Copy(const char* src, const char* dst) {
+@@ -414,6 +416,10 @@ int FirstStageMain(int argc, char** argv) {
+     // Now that tmpfs is mounted on /dev and we have /dev/kmsg, we can actually
+     // talk to the outside world...
+     InitKernelLogging(argv);
++    SetFatalRebootTarget();
++    if (REBOOT_BOOTLOADER_ON_PANIC && !AttemptingToBootNewSlot()) {
++        InstallRebootSignalHandlers();
++    }
+ 
+     if (!errors.empty()) {
+         for (const auto& [error_string, error_errno] : errors) {
+diff --git a/libutils/binder/RefBase.cpp b/libutils/binder/RefBase.cpp
+index cbb2602..5951227 100644
+--- a/libutils/binder/RefBase.cpp
++++ b/libutils/binder/RefBase.cpp
+@@ -159,7 +159,14 @@ namespace android {
+ #define BAD_WEAK(c) ((c) == 0 || ((c) & (~MAX_COUNT)) != 0)
+ 
+ // name kept because prebuilts used to use it from inlining sp<> code
+-void sp_report_stack_pointer() { LOG_ALWAYS_FATAL("RefBase used with stack pointer argument"); }
++void sp_report_stack_pointer() {
++#ifdef __ANDROID_VNDK__
++    // 仅在 Vendor 侧兼容旧版闭源守护进程（如高通 pm-service）将栈上 RefBase 对象传入 sp<>
++    ALOGW("RefBase used with stack pointer argument (legacy vendor compat)");
++#else
++    LOG_ALWAYS_FATAL("RefBase used with stack pointer argument");
++#endif
++}
+ 
+ // Check whether address is definitely on the calling stack.  We actually check whether it is on
+ // the same 4K page as the frame pointer.
+@@ -510,8 +517,19 @@ void RefBase::decStrong(const void* id) const
+         const int32_t flags = refs->mFlags.load(std::memory_order_relaxed);
+ 
+         if ((flags&OBJECT_LIFETIME_MASK) == OBJECT_LIFETIME_STRONG) {
++#ifdef __ANDROID_VNDK__
++            // 仅在 Vendor 侧保护：若旧版闭源服务在当前线程栈上分配 RefBase 子类，跳过 delete 防止触发 Scudo 崩溃
++            uintptr_t fp = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
++            uintptr_t p_this = reinterpret_cast<uintptr_t>(this);
++            if ((p_this >= fp && p_this - fp < 0x100000) || (fp > p_this && fp - p_this < 0x10000)) {
++                ALOGW("RefBase::decStrong skipping delete on vendor stack pointer %p", this);
++            } else {
++                ANDROID_DELETE(RefBase, this);
++            }
++#else
+             // The destructor does not delete refs in this case.
+             ANDROID_DELETE(RefBase, this);
++#endif
+         }
+     }
+     // Note that even with only strong reference operations, the thread

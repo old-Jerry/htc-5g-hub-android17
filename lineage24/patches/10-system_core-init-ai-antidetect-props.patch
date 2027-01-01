@@ -1,0 +1,110 @@
+diff --git a/init/property_service.cpp b/init/property_service.cpp
+index 89adf33..e0cff35 100644
+--- a/init/property_service.cpp
++++ b/init/property_service.cpp
+@@ -376,8 +376,74 @@ class PersistWriteThread {
+ 
+ [[clang::no_destroy]] static std::unique_ptr<PersistWriteThread> persist_write_thread;
+ 
+-static std::optional<uint32_t> PropertySet(const std::string& name, const std::string& value,
++// 为 AI 7x24 辅助机提供源码级量产机属性视图：过滤自定义 ROM 暴露项并对齐 HTC 原厂熔丝认证 ID
++static bool ShouldDropCustomRomProperty(const std::string& name) {
++    if (IsRecoveryMode()) return false;
++    return StartsWith(name, "ro.lineage.") ||
++           StartsWith(name, "ro.lineagelegal.") ||
++           StartsWith(name, "ro.cm.") ||
++           name == "ro.modversion";
++}
++
++static std::string RewriteAntiDetectProperty(const std::string& name, const std::string& value) {
++    if (IsRecoveryMode()) return value;
++    using android::base::EndsWith;
++    if (name == "ro.boot.verifiedbootstate") return "green";
++    if (name == "ro.boot.flash.locked") return "1";
++    if (name == "ro.boot.vbmeta.device_state") return "locked";
++    if (name == "ro.boot.veritymode") return "enforcing";
++    if (name == "ro.boot.selinux") return "enforcing";
++    if (name == "ro.boot.warranty_bit" || name == "ro.warranty_bit") return "0";
++    if (name == "sys.oem_unlock_allowed") return "0";
++    if (name == "ro.debuggable") return "0";
++    if (name == "ro.secure") return "1";
++    if (name == "ro.adb.secure") return "1";
++    if (name == "ro.build.type" || (StartsWith(name, "ro.") && EndsWith(name, ".build.type"))) {
++        return "user";
++    }
++    if (name == "ro.build.tags" || (StartsWith(name, "ro.") && EndsWith(name, ".build.tags"))) {
++        return "release-keys";
++    }
++    if (name == "ro.build.fingerprint" ||
++        (StartsWith(name, "ro.") && EndsWith(name, ".build.fingerprint"))) {
++        return "htc/rtx_00841/htc_rtx:17/CP2A.260605.016/1106658.3:user/release-keys";
++    }
++    if (name == "ro.build.description") {
++        return "rtx_00841-user 17 CP2A.260605.016 1106658.3 release-keys";
++    }
++    if (name == "ro.build.display.id") {
++        return "CP2A.260605.016 release-keys";
++    }
++    if (name == "ro.build.flavor") {
++        return "rtx_00841-user";
++    }
++    if (name == "ro.build.version.incremental" ||
++        (StartsWith(name, "ro.") && EndsWith(name, ".build.version.incremental"))) {
++        return "1106658.3";
++    }
++    if (name == "ro.build.user") {
++        return "android-build";
++    }
++    if (name == "ro.build.host") {
++        return "abfarm";
++    }
++    if (name == "ro.product.name" ||
++        (StartsWith(name, "ro.product.") && EndsWith(name, ".name"))) {
++        return "rtx_00841";
++    }
++    if (name == "ro.product.device" || name == "ro.build.product" ||
++        (StartsWith(name, "ro.product.") && EndsWith(name, ".device"))) {
++        return "htc_rtx";
++    }
++    return value;
++}
++
++static std::optional<uint32_t> PropertySet(const std::string& name, const std::string& raw_value,
+                                            SocketConnection* socket, std::string* error) {
++    if (ShouldDropCustomRomProperty(name)) {
++        return {PROP_SUCCESS};
++    }
++    std::string value = RewriteAntiDetectProperty(name, raw_value);
+     size_t valuelen = value.size();
+ 
+     if (!IsLegalPropertyName(name)) {
+@@ -853,8 +919,8 @@ static void LoadPropertiesFromSecondStageRes(std::map<std::string, std::string>*
+ // on runtime.
+ static void update_sys_usb_config() {
+     // emulators don't have USB, they enable adb another way.
+-    const bool add_adb_func = android::base::GetBoolProperty("ro.debuggable", false) &&
+-                              android::base::GetBoolProperty("ro.adb.has_usb", true);
++    // 即使对外隐藏 ro.debuggable=0，仍保证首次冷启动自动启用 USB ADB 功能
++    const bool add_adb_func = android::base::GetBoolProperty("ro.adb.has_usb", true);
+ 
+     std::string config = android::base::GetProperty("persist.sys.usb.config", "");
+     // b/150130503, add (config == "none") condition here to prevent appending
+@@ -1248,6 +1314,18 @@ void PropertyLoadBootDefaults() {
+     property_initialize_ro_cpu_abilist();
+     property_initialize_ro_vendor_api_level();
+ 
++    // 补齐原厂 Bootloader 未显式传入的锁定态只读启动属性（Recovery 模式保留 ro.debuggable=1 以免触控自启 ADB）
++    if (!IsRecoveryMode()) {
++        std::string err;
++        PropertySetNoSocket("ro.boot.verifiedbootstate", "green", &err);
++        PropertySetNoSocket("ro.boot.flash.locked", "1", &err);
++        PropertySetNoSocket("ro.boot.vbmeta.device_state", "locked", &err);
++        PropertySetNoSocket("ro.boot.veritymode", "enforcing", &err);
++        PropertySetNoSocket("ro.boot.selinux", "enforcing", &err);
++        PropertySetNoSocket("ro.boot.warranty_bit", "0", &err);
++        PropertySetNoSocket("ro.warranty_bit", "0", &err);
++    }
++
+     update_sys_usb_config();
+ }
+ 

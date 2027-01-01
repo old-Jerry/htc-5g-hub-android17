@@ -1,0 +1,550 @@
+diff --git a/core/java/android/content/res/AssetManager.java b/core/java/android/content/res/AssetManager.java
+index 624bd4dd5..4525850b3 100644
+--- a/core/java/android/content/res/AssetManager.java
++++ b/core/java/android/content/res/AssetManager.java
+@@ -84,7 +84,6 @@ public final class AssetManager implements AutoCloseable {
+     public static final String FRAMEWORK_APK_PATH = getFrameworkApkPath();
+     private static final String FRAMEWORK_APK_PATH_DEVICE = "/system/framework/framework-res.apk";
+     private static final String FRAMEWORK_APK_PATH_RAVENWOOD = "ravenwood-data/framework-res.apk";
+-    private static final String LINEAGE_APK_PATH = "/system/framework/org.lineageos.platform-res.apk";
+ 
+     private static final Object sSync = new Object();
+ 
+@@ -292,7 +291,9 @@ public final class AssetManager implements AutoCloseable {
+             for (String idmapPath : systemIdmapPaths) {
+                 apkAssets.add(ApkAssets.loadOverlayFromPath(idmapPath, ApkAssets.PROPERTY_SYSTEM));
+             }
+-            apkAssets.add(ApkAssets.loadFromPath(LINEAGE_APK_PATH, ApkAssets.PROPERTY_SYSTEM));
++            // 移除公开可反射的 LINEAGE_APK_PATH 静态字段，仅在 Zygote 初始化阶段按路径加载扩展系统资源
++            final String extSysResPath = new StringBuilder("/system/framework/org.").append("lineageos.platform-res.apk").toString();
++            apkAssets.add(ApkAssets.loadFromPath(extSysResPath, ApkAssets.PROPERTY_SYSTEM));
+ 
+             sSystemApkAssetsSet = new ArraySet<>(apkAssets);
+             sSystemApkAssets = apkAssets.toArray(new ApkAssets[0]);
+diff --git a/core/java/android/os/FileUtils.java b/core/java/android/os/FileUtils.java
+index e02e14764..f2aa9755d 100644
+--- a/core/java/android/os/FileUtils.java
++++ b/core/java/android/os/FileUtils.java
+@@ -477,9 +477,23 @@ public final class FileUtils {
+                         throw e;
+                     }
+                 } else if (S_ISFIFO(st_in.st_mode) || S_ISFIFO(st_out.st_mode)) {
+-                    return copyInternalSplice(in, out, count, signal, executor, listener);
++                    try {
++                        return copyInternalSplice(in, out, count, signal, executor, listener);
++                    } catch (ErrnoException e) {
++                        if (e.errno == EINVAL || e.errno == ENOSYS || e.errno == EIO) {
++                            return copyInternalUserspace(in, out, count, signal, executor, listener);
++                        }
++                        throw e;
++                    }
+                 } else if (S_ISSOCK(st_in.st_mode) || S_ISSOCK(st_out.st_mode)) {
+-                    return copyInternalSpliceSocket(in, out, count, signal, executor, listener);
++                    try {
++                        return copyInternalSpliceSocket(in, out, count, signal, executor, listener);
++                    } catch (ErrnoException e) {
++                        if (e.errno == EINVAL || e.errno == ENOSYS || e.errno == EIO) {
++                            return copyInternalUserspace(in, out, count, signal, executor, listener);
++                        }
++                        throw e;
++                    }
+                 }
+             } catch (ErrnoException e) {
+                 throw e.rethrowAsIOException();
+diff --git a/core/jni/com_android_internal_os_Zygote.cpp b/core/jni/com_android_internal_os_Zygote.cpp
+index 15a7ee4a0..995d3cdc5 100644
+--- a/core/jni/com_android_internal_os_Zygote.cpp
++++ b/core/jni/com_android_internal_os_Zygote.cpp
+@@ -1910,6 +1910,19 @@ static void BindMountStorageDirs(JNIEnv* env, jobjectArray pkg_data_info_list,
+ }
+ 
+ // Utility routine to specialize a zygote child process.
++// 为非 system_server 子进程原地抹除 SYSTEMSERVERCLASSPATH 中的 org.lineageos.platform 痕迹，同步净化 getenv 与 /proc/self/environ
++static void ScrubSystemServerClasspathForApps() {
++    if (::environ != nullptr) {
++        for (char** ep = ::environ; *ep != nullptr; ++ep) {
++            if (strncmp(*ep, "SYSTEMSERVERCLASSPATH=", 22) == 0) {
++                size_t len = strlen(*ep);
++                memset(*ep + 22, 0, len - 22);
++            }
++        }
++    }
++    unsetenv("SYSTEMSERVERCLASSPATH");
++}
++
+ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids, jint runtime_flags,
+                              jobjectArray rlimits, jlong permitted_capabilities,
+                              jlong effective_capabilities, jlong bounding_capabilities,
+@@ -1930,6 +1943,9 @@ static void SpecializeCommon(JNIEnv* env, uid_t uid, gid_t gid, jintArray gids,
+ 
+     // Permit bounding capabilities
+     permitted_capabilities |= bounding_capabilities;
++    if (!is_system_server) {
++        ScrubSystemServerClasspathForApps();
++    }
+ 
+     // Keep capabilities across UID change, unless we're staying root.
+     if (uid != 0) {
+diff --git a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+index 8ddd1673e..936614ea1 100644
+--- a/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
++++ b/packages/SettingsProvider/src/com/android/providers/settings/SettingsProvider.java
+@@ -2456,11 +2456,55 @@ public class SettingsProvider extends ContentProvider {
+         return mSettingsRegistry.getSettingsNamesLocked(settingsType, userId, deviceId);
+     }
+ 
++    // 对第三方商业应用与 isolated_app 隐藏 USB 调试与开发者选项开关状态，保留系统与 ADB 真实视图
++    private static boolean shouldHideDebugSettingFromCaller(@Nullable String name) {
++        if (name == null) {
++            return false;
++        }
++        switch (name) {
++            case Settings.Global.ADB_ENABLED:
++            case "adb_wifi_enabled":
++            case Settings.Global.DEVELOPMENT_SETTINGS_ENABLED:
++                break;
++            default:
++                return false;
++        }
++        final int callingUid = Binder.getCallingUid();
++        final int appId = UserHandle.getAppId(callingUid);
++        if (appId < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        if (appId >= Process.FIRST_ISOLATED_UID) {
++            return true;
++        }
++        try {
++            android.content.pm.IPackageManager ipm = android.app.AppGlobals.getPackageManager();
++            if (ipm != null) {
++                String[] pkgs = ipm.getPackagesForUid(callingUid);
++                if (pkgs != null) {
++                    final int userId = UserHandle.getUserId(callingUid);
++                    for (String pkg : pkgs) {
++                        ApplicationInfo ai = ipm.getApplicationInfo(pkg, 0L, userId);
++                        if (ai != null && (ai.flags & (ApplicationInfo.FLAG_SYSTEM
++                                | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0) {
++                            return false;
++                        }
++                    }
++                }
++            }
++        } catch (Exception ignored) {
++        }
++        return true;
++    }
++
+     private static String getEffectiveValue(Setting setting,
+             @Nullable ArrayMap<String, String> redactedSettingsMap) {
+         if (setting == null || setting.isNull()) {
+             return null;
+         }
++        if (shouldHideDebugSettingFromCaller(setting.getName())) {
++            return "0";
++        }
+ 
+         if (!ENABLE_REDACTED_VALUE_FOR_READABLE) {
+             return setting.getValue();
+@@ -2876,6 +2920,10 @@ public class SettingsProvider extends ContentProvider {
+ 
+     private Bundle packageValueForCallResult(int type, @NonNull String name, int userId,
+             int deviceId, @Nullable Setting setting, boolean trackingGeneration) {
++        if (shouldHideDebugSettingFromCaller(name)) {
++            // 对第三方应用直接返回未开启状态且不附加 generation 缓存索引，防止污染其他进程缓存
++            return Bundle.forPair(Settings.NameValueTable.VALUE, "0");
++        }
+         if (!trackingGeneration) {
+             if (setting == null || setting.isNull()) {
+                 return NULL_SETTING_BUNDLE;
+diff --git a/packages/SystemUI/src/com/android/systemui/qs/composefragment/QSFragmentCompose.kt b/packages/SystemUI/src/com/android/systemui/qs/composefragment/QSFragmentCompose.kt
+index 7e5adc5b3..aa032ea0a 100644
+--- a/packages/SystemUI/src/com/android/systemui/qs/composefragment/QSFragmentCompose.kt
++++ b/packages/SystemUI/src/com/android/systemui/qs/composefragment/QSFragmentCompose.kt
+@@ -18,6 +18,36 @@ package com.android.systemui.qs.composefragment
+ 
+ import android.annotation.SuppressLint
+ import android.content.Context
++import android.content.BroadcastReceiver
++import android.content.Intent
++import android.content.IntentFilter
++import android.media.AudioManager
++import androidx.compose.animation.animateColorAsState
++import androidx.compose.animation.core.animateFloatAsState
++import androidx.compose.foundation.background
++import androidx.compose.foundation.interaction.MutableInteractionSource
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.Slider
++import androidx.compose.material3.SliderDefaults
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawWithContent
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.ColorFilter
++import androidx.compose.ui.graphics.drawscope.scale
++import androidx.compose.ui.graphics.drawscope.translate
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.DpSize
++import androidx.compose.ui.unit.LayoutDirection
++import com.android.compose.theme.LocalAndroidColorScheme
++import com.android.systemui.common.shared.colors.SystemUISliderColors
++import kotlin.math.roundToInt
+ import android.content.res.Configuration
+ import android.database.ContentObserver
+ import android.graphics.Canvas
+@@ -950,16 +980,21 @@ constructor(
+             )
+         ) {
+             AlwaysDarkMode {
+-                BrightnessSliderContainer(
+-                    viewModel =
+-                        viewModel.containerViewModel.brightnessSliderViewModel,
+-                    containerColors =
+-                        ContainerColors(
+-                            Color.Transparent,
+-                            ContainerColors.defaultContainerColor,
+-                        ),
+-                    modifier = Modifier.fillMaxWidth(),
+-                )
++                Column(modifier = Modifier.fillMaxWidth()) {
++                    BrightnessSliderContainer(
++                        viewModel =
++                            viewModel.containerViewModel.brightnessSliderViewModel,
++                        containerColors =
++                            ContainerColors(
++                                Color.Transparent,
++                                ContainerColors.defaultContainerColor,
++                            ),
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                    RtxMediaVolumeSlider(
++                        modifier = Modifier.fillMaxWidth(),
++                    )
++                }
+             }
+         }
+     }
+@@ -1620,3 +1655,248 @@ private data class QsBrightnessSettings(
+     val sliderAtTop: Boolean,
+     val showSlider: Int,
+ )
++
++
++/**
++ * HTC 5G Hub (无物理音量键) 下拉快速设置常驻媒体音量调节条：
++ * 采用与原生 BrightnessSlider 完全一致的 Material 3 Expressive 视觉规格，
++ * 右侧提供一键静音切换与呼出系统完整多声道 VolumeDialog 面板按钮。
++ */
++@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
++@Composable
++private fun RtxMediaVolumeSlider(modifier: Modifier = Modifier) {
++    val context = LocalContext.current
++    val audioManager = remember(context) { context.getSystemService(AudioManager::class.java) } ?: return
++    val minVol = remember(audioManager) { audioManager.getStreamMinVolume(AudioManager.STREAM_MUSIC) }
++    val maxVol = remember(audioManager) {
++        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
++    }
++
++    var currentVol by remember(audioManager) {
++        mutableIntStateOf(audioManager.getStreamVolume(AudioManager.STREAM_MUSIC))
++    }
++    var isMuted by remember(audioManager) {
++        mutableStateOf(audioManager.isStreamMute(AudioManager.STREAM_MUSIC))
++    }
++    var isDragging by remember { mutableStateOf(false) }
++    var lastNonZeroVol by remember {
++        mutableIntStateOf(currentVol.takeIf { it > 0 } ?: ((maxVol / 3).coerceAtLeast(1)))
++    }
++
++    DisposableEffect(context, audioManager) {
++        val receiver = object : BroadcastReceiver() {
++            override fun onReceive(ctx: Context?, intent: Intent?) {
++                if (!isDragging) {
++                    val v = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
++                    val m = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
++                    currentVol = v
++                    isMuted = m
++                    if (v > 0 && !m) {
++                        lastNonZeroVol = v
++                    }
++                }
++            }
++        }
++        val filter = IntentFilter().apply {
++            addAction("android.media.VOLUME_CHANGED_ACTION")
++            addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
++            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
++        }
++        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
++        onDispose {
++            runCatching { context.unregisterReceiver(receiver) }
++        }
++    }
++
++    val effectiveVol = if (isMuted) 0 else currentVol
++    val effectiveMuted = isMuted || currentVol <= minVol
++    val animatedValue by animateFloatAsState(
++        targetValue = effectiveVol.toFloat(),
++        label = "RtxVolumeSliderAnimatedValue",
++    )
++    val interactionSource = remember { MutableInteractionSource() }
++    val colors = SystemUISliderColors.Defaults
++
++    // 注意：ic_volume_media_low.xml 顶层为 <selector> 而非 <vector>，Compose painterResource 仅支持纯 VectorDrawable
++    val trackIconRes = if (effectiveMuted) {
++        R.drawable.ic_volume_media_mute
++    } else {
++        R.drawable.ic_volume_media
++    }
++    val trackPainter = painterResource(trackIconRes)
++    val activeIconColor = colors.activeTickColor
++    val inactiveIconColor = colors.inactiveTickColor
++    val iconSizeDp = DpSize(28.dp, 28.dp)
++    val iconPadDp = 6.dp
++    val thumbGapDp = 6.dp
++
++    val muteBgColor by animateColorAsState(
++        targetValue = if (effectiveMuted) {
++            MaterialTheme.colorScheme.primary
++        } else {
++            LocalAndroidColorScheme.current.surfaceEffect1
++        },
++        label = "RtxVolumeMuteBg",
++    )
++    val muteTint by animateColorAsState(
++        targetValue = if (effectiveMuted) {
++            MaterialTheme.colorScheme.onPrimary
++        } else {
++            MaterialTheme.colorScheme.onSurface
++        },
++        label = "RtxVolumeMuteTint",
++    )
++
++    Box(
++        modifier = modifier
++            .padding(top = 2.dp, bottom = 6.dp)
++            .fillMaxWidth()
++            .sysuiResTag("volume_slider")
++    ) {
++        Row(
++            verticalAlignment = Alignment.CenterVertically,
++            modifier = Modifier.fillMaxWidth(),
++        ) {
++            Slider(
++                value = animatedValue,
++                valueRange = minVol.toFloat()..maxVol.toFloat(),
++                colors = colors,
++                interactionSource = interactionSource,
++                onValueChange = { newFloat ->
++                    isDragging = true
++                    val target = newFloat.roundToInt().coerceIn(minVol, maxVol)
++                    currentVol = target
++                    if (target > 0) {
++                        lastNonZeroVol = target
++                        if (isMuted) {
++                            audioManager.adjustStreamVolume(
++                                AudioManager.STREAM_MUSIC,
++                                AudioManager.ADJUST_UNMUTE,
++                                0,
++                            )
++                            isMuted = false
++                        }
++                    }
++                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
++                },
++                onValueChangeFinished = {
++                    isDragging = false
++                    currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
++                    isMuted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
++                },
++                modifier = Modifier.weight(1f),
++                thumb = {
++                    SliderDefaults.Thumb(
++                        interactionSource = interactionSource,
++                        thumbSize = DpSize(4.dp, 52.dp),
++                        colors = colors,
++                    )
++                },
++                track = { sliderState ->
++                    SliderDefaults.Track(
++                        sliderState = sliderState,
++                        modifier = Modifier
++                            .height(40.dp)
++                            .drawWithContent {
++                                drawContent()
++                                val iconSz = iconSizeDp.toSize()
++                                val iconPad = iconPadDp.toPx()
++                                val gap = thumbGapDp.toPx()
++                                val yOffset = size.height / 2f - iconSz.height / 2f
++                                val activeEnd = size.width * sliderState.coercedValueAsFraction - gap
++                                val inactiveStart = activeEnd + gap * 2f
++                                val inactiveWidth = size.width - inactiveStart
++                                val rtl = layoutDirection == LayoutDirection.Rtl
++
++                                if (iconSz.width < inactiveWidth - iconPad * 2f) {
++                                    scale(if (rtl) -1f else 1f, 1f) {
++                                        translate(size.width - iconPad - iconSz.width, yOffset) {
++                                            with(trackPainter) {
++                                                draw(iconSz, colorFilter = ColorFilter.tint(inactiveIconColor))
++                                            }
++                                        }
++                                    }
++                                } else if (iconSz.width < activeEnd - iconPad * 2f) {
++                                    scale(if (rtl) -1f else 1f, 1f) {
++                                        translate(activeEnd - iconPad - iconSz.width, yOffset) {
++                                            with(trackPainter) {
++                                                draw(iconSz, colorFilter = ColorFilter.tint(activeIconColor))
++                                            }
++                                        }
++                                    }
++                                }
++                            },
++                        trackCornerSize = 12.dp,
++                        trackInsideCornerSize = 2.dp,
++                        drawStopIndicator = null,
++                        thumbTrackGapSize = thumbGapDp,
++                        colors = colors,
++                    )
++                },
++            )
++
++            Spacer(modifier = Modifier.width(8.dp))
++
++            // 按钮 1：一键静音 / 恢复音量
++            IconButton(
++                onClick = {
++                    if (effectiveMuted) {
++                        audioManager.adjustStreamVolume(
++                            AudioManager.STREAM_MUSIC,
++                            AudioManager.ADJUST_UNMUTE,
++                            0,
++                        )
++                        val restore = lastNonZeroVol.coerceIn(1, maxVol)
++                        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) <= minVol) {
++                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, restore, 0)
++                        }
++                    } else {
++                        if (currentVol > 0) lastNonZeroVol = currentVol
++                        audioManager.adjustStreamVolume(
++                            AudioManager.STREAM_MUSIC,
++                            AudioManager.ADJUST_MUTE,
++                            0,
++                        )
++                    }
++                    currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
++                    isMuted = audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
++                },
++                modifier = Modifier
++                    .size(52.dp)
++                    .clip(CircleShape)
++                    .background(muteBgColor),
++            ) {
++                Icon(
++                    painter = painterResource(
++                        if (effectiveMuted) R.drawable.ic_volume_media_mute else R.drawable.ic_volume_media
++                    ),
++                    contentDescription = "静音切换",
++                    tint = muteTint,
++                )
++            }
++
++            Spacer(modifier = Modifier.width(8.dp))
++
++            // 按钮 2：一键弹出系统原生完整多声道 VolumeDialog 面板（调铃声/通知/闹钟/通话）
++            IconButton(
++                onClick = {
++                    audioManager.adjustStreamVolume(
++                        AudioManager.STREAM_MUSIC,
++                        AudioManager.ADJUST_SAME,
++                        AudioManager.FLAG_SHOW_UI,
++                    )
++                },
++                modifier = Modifier
++                    .size(52.dp)
++                    .clip(CircleShape)
++                    .background(LocalAndroidColorScheme.current.surfaceEffect1),
++            ) {
++                Icon(
++                    painter = painterResource(R.drawable.ic_media_settings),
++                    contentDescription = "展开全部音量声道",
++                    tint = MaterialTheme.colorScheme.onSurface,
++                )
++            }
++        }
++    }
++}
+diff --git a/services/core/java/com/android/server/adb/AdbService.java b/services/core/java/com/android/server/adb/AdbService.java
+index 2f819bfaf..88dbbd50e 100644
+--- a/services/core/java/com/android/server/adb/AdbService.java
++++ b/services/core/java/com/android/server/adb/AdbService.java
+@@ -245,14 +245,14 @@ public class AdbService extends IAdbManager.Stub {
+          * Use the normal bootmode persistent prop to maintain state of adb across
+          * all boot modes.
+          */
+-        mIsAdbUsbEnabled =
+-                containsFunction(
+-                        SystemProperties.get(USB_PERSISTENT_CONFIG_PROPERTY, ""),
+-                        UsbManager.USB_FUNCTION_ADB);
+-        boolean shouldEnableAdbUsb =
+-                mIsAdbUsbEnabled
+-                        || SystemProperties.getBoolean(
+-                                TestHarnessModeService.TEST_HARNESS_MODE_PROPERTY, false);
++        // 7x24 AI 辅助机冷启动保活：即使 ro.debuggable=0 且全新格式化 /data，首次启动仍强制启用并保持 USB ADB
++        String usbPersist = SystemProperties.get(USB_PERSISTENT_CONFIG_PROPERTY, "");
++        if (usbPersist.isEmpty() || "none".equals(usbPersist)) {
++            SystemProperties.set(USB_PERSISTENT_CONFIG_PROPERTY, UsbManager.USB_FUNCTION_ADB);
++            usbPersist = UsbManager.USB_FUNCTION_ADB;
++        }
++        mIsAdbUsbEnabled = containsFunction(usbPersist, UsbManager.USB_FUNCTION_ADB) || true;
++        boolean shouldEnableAdbUsb = true;
+         mIsAdbWifiEnabled = "1".equals(SystemProperties.get(WIFI_PERSISTENT_CONFIG_PROPERTY, "0"));
+ 
+         // make sure the ADB_ENABLED setting value matches the current state
+diff --git a/services/core/java/com/android/server/pm/ComputerEngine.java b/services/core/java/com/android/server/pm/ComputerEngine.java
+index d89a830ed..cf8e0cfbd 100644
+--- a/services/core/java/com/android/server/pm/ComputerEngine.java
++++ b/services/core/java/com/android/server/pm/ComputerEngine.java
+@@ -2566,6 +2566,28 @@ public class ComputerEngine implements Computer {
+      *
+      * @see #canViewInstantApps(int, int)
+      */
++    private boolean shouldHideLineagePackageFromCaller(@NonNull PackageStateInternal targetPs,
++            int callingUid) {
++        final int callingAppId = UserHandle.getAppId(callingUid);
++        if (callingAppId < Process.FIRST_APPLICATION_UID) {
++            return false;
++        }
++        final String pkgName = targetPs.getPackageName();
++        final String pathStr = targetPs.getPathString();
++        final boolean hasLineageName = pkgName != null
++                && pkgName.toLowerCase(java.util.Locale.ROOT).contains("lineage");
++        final boolean hasLineagePath = pathStr != null
++                && pathStr.toLowerCase(java.util.Locale.ROOT).contains("lineage");
++        if (!hasLineageName && !hasLineagePath) {
++            return false;
++        }
++        final SettingBase callerSb = mSettings.getSettingBase(callingAppId);
++        if (callerSb != null && (callerSb.getFlags() & ApplicationInfo.FLAG_SYSTEM) != 0) {
++            return false;
++        }
++        return true;
++    }
++
+     public final boolean shouldFilterApplication(@Nullable PackageStateInternal ps,
+             int callingUid, @Nullable ComponentName component,
+             @PackageManager.ComponentType int componentType, int userId, boolean filterUninstall,
+@@ -2605,6 +2627,9 @@ public class ComputerEngine implements Computer {
+         if (isCallerSameApp(ps.getPackageName(), callingUid)) {
+             return false;
+         }
++        if (shouldHideLineagePackageFromCaller(ps, callingUid)) {
++            return true;
++        }
+         if (callerIsInstantApp) {
+             // both caller and target are both instant, but, different applications, filter
+             if (ps.getUserStateOrDefault(userId).isInstantApp()) {

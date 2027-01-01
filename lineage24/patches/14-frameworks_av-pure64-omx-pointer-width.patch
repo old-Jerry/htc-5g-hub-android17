@@ -1,0 +1,78 @@
+diff --git a/media/codec2/sfplugin/C2OMXNode.cpp b/media/codec2/sfplugin/C2OMXNode.cpp
+index 98e25e2..3ab7618 100644
+--- a/media/codec2/sfplugin/C2OMXNode.cpp
++++ b/media/codec2/sfplugin/C2OMXNode.cpp
+@@ -15,7 +15,7 @@
+  */
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ //#define LOG_NDEBUG 0
+diff --git a/media/libstagefright/ACodec.cpp b/media/libstagefright/ACodec.cpp
+index 06446e2..f64045f 100644
+--- a/media/libstagefright/ACodec.cpp
++++ b/media/libstagefright/ACodec.cpp
+@@ -18,7 +18,7 @@
+ #define LOG_TAG "ACodec"
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ #include <android_media_codec.h>
+diff --git a/media/libstagefright/OMXClient.cpp b/media/libstagefright/OMXClient.cpp
+index 9375de1..927a935 100644
+--- a/media/libstagefright/OMXClient.cpp
++++ b/media/libstagefright/OMXClient.cpp
+@@ -18,7 +18,7 @@
+ #define LOG_TAG "OMXClient"
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ #include <utils/Log.h>
+diff --git a/media/libstagefright/OmxInfoBuilder.cpp b/media/libstagefright/OmxInfoBuilder.cpp
+index 1cb8f14..f170119 100644
+--- a/media/libstagefright/OmxInfoBuilder.cpp
++++ b/media/libstagefright/OmxInfoBuilder.cpp
+@@ -18,7 +18,7 @@
+ #define LOG_TAG "OmxInfoBuilder"
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ #include <cstdlib>
+diff --git a/media/libstagefright/omx/1.0/WGraphicBufferSource.cpp b/media/libstagefright/omx/1.0/WGraphicBufferSource.cpp
+index f4ccaba..5b8f0d2 100644
+--- a/media/libstagefright/omx/1.0/WGraphicBufferSource.cpp
++++ b/media/libstagefright/omx/1.0/WGraphicBufferSource.cpp
+@@ -15,7 +15,7 @@
+  */
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ //#define LOG_NDEBUG 0
+diff --git a/media/libstagefright/omx/OmxGraphicBufferSource.cpp b/media/libstagefright/omx/OmxGraphicBufferSource.cpp
+index 5d653bc..540d56b 100644
+--- a/media/libstagefright/omx/OmxGraphicBufferSource.cpp
++++ b/media/libstagefright/omx/OmxGraphicBufferSource.cpp
+@@ -15,7 +15,7 @@
+  */
+ 
+ #ifdef __LP64__
+-#define OMX_ANDROID_COMPILE_AS_32BIT_ON_64BIT_PLATFORMS
++// 纯 64 位 OMX 服务模式：保持客户端与 64 位 omx@1.0-service / libOmxVenc 结构体指针宽度一致
+ #endif
+ 
+ #include <inttypes.h>

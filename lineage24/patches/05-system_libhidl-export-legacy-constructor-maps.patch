@@ -1,0 +1,47 @@
+diff --git a/transport/Static.cpp b/transport/Static.cpp
+index fe7c0f0..5c08cd3 100644
+--- a/transport/Static.cpp
++++ b/transport/Static.cpp
+@@ -18,6 +18,7 @@
+ // destruction order in the library.
+ 
+ #include <hidl/Static.h>
++#include <new>
+ #include "InternalStatic.h"
+ 
+ #include <android/hidl/manager/1.0/IServiceManager.h>
+@@ -35,14 +36,30 @@ DoNotDestruct<ConcurrentMap<const ::android::hidl::base::V1_0::IBase*,
+ DoNotDestruct<ConcurrentMap<wp<::android::hidl::base::V1_0::IBase>, SchedPrio>> gServicePrioMap{};
+ DoNotDestruct<ConcurrentMap<wp<::android::hidl::base::V1_0::IBase>, bool>> gServiceSidMap{};
+ 
++// 导出旧版 VNDK-28 全局符号：使用零初始化对齐内存 + 首次调用原地构造 + constructor(101) 双重保障，消除跨 APEX 静态初始化顺序崩溃。
++struct alignas(BnConstructorMap) RawBnMapStorage {
++    unsigned char data[sizeof(BnConstructorMap)];
++};
++__attribute__((visibility("default"))) RawBnMapStorage gBnConstructorMap;
++
+ BnConstructorMap& getBnConstructorMap() {
+-    static BnConstructorMap& map = *new BnConstructorMap();
+-    return map;
++    static BnConstructorMap* map = new (gBnConstructorMap.data) BnConstructorMap();
++    return *map;
+ }
+ 
++struct alignas(BsConstructorMap) RawBsMapStorage {
++    unsigned char data[sizeof(BsConstructorMap)];
++};
++__attribute__((visibility("default"))) RawBsMapStorage gBsConstructorMap;
++
+ BsConstructorMap& getBsConstructorMap() {
+-    static BsConstructorMap& map = *new BsConstructorMap();
+-    return map;
++    static BsConstructorMap* map = new (gBsConstructorMap.data) BsConstructorMap();
++    return *map;
++}
++
++__attribute__((constructor(101))) static void initHidlConstructorMapsEarly() {
++    (void)getBnConstructorMap();
++    (void)getBsConstructorMap();
+ }
+ 
+ }  // namespace details

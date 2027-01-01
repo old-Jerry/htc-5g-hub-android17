@@ -1,0 +1,304 @@
+diff --git a/bpf/loader/NetBpfLoad.cpp b/bpf/loader/NetBpfLoad.cpp
+index 7ba3247..cc9eea1 100644
+--- a/bpf/loader/NetBpfLoad.cpp
++++ b/bpf/loader/NetBpfLoad.cpp
+@@ -798,7 +798,7 @@ static int createMaps(const ElfObject& elfObj, const span<const struct bpf_map_d
+             continue;
+         }
+ 
+-        if (api_level_full >= md[i].max_api_level_full) {
++        if ((isAtLeastKernelVersion(5, 4) && api_level_full >= md[i].max_api_level_full)) {
+             ALOGD("skipping map %s which requires api < %d", md[i].name(),
+                   md[i].max_api_level_full);
+             mapFds.push_back(unique_fd());
+@@ -1036,7 +1036,7 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
+         if (kernelVer < cs[i].prog_def->min_kver) continue;
+         if (kernelVer >= cs[i].prog_def->max_kver) continue;
+         if (api_level_full < cs[i].prog_def->min_api_level_full) continue;
+-        if (api_level_full >= cs[i].prog_def->max_api_level_full) continue;
++        if ((isAtLeastKernelVersion(5, 4) && api_level_full >= cs[i].prog_def->max_api_level_full)) continue;
+ 
+         bool reuse = false;
+         if (access(cs[i].prog_def->pin_location, F_OK) == 0) {
+@@ -1098,8 +1098,9 @@ static int loadCodeSections(const ElfObject& elfObj, vector<codeSection>& cs,
+                     ALOGW("BPF_PROG_LOAD - END log_buf contents.");
+                 }
+ 
+-                if (cs[i].prog_def->optional) {
+-                    ALOGW("failed program %s is marked optional - continuing...",
++                // 在 Linux 4.14 内核上对超出内核 helper 版本的单个 eBPF 程序降级为告警继续，保留其余程序与全部已固定 Map
++                if (cs[i].prog_def->optional || !isAtLeastKernelVersion(5, 4)) {
++                    ALOGW("failed program %s treated as optional on <5.4 kernel - continuing...",
+                           cs[i].prog_def->name());
+                     continue;
+                 }
+@@ -1129,7 +1130,7 @@ static int prepareLoadMaps(const struct bpf_object* obj, const span<const struct
+         }
+ 
+         if (api_level_full < md[i].min_api_level_full ||
+-            api_level_full >= md[i].max_api_level_full) {
++            (isAtLeastKernelVersion(5, 4) && api_level_full >= md[i].max_api_level_full)) {
+             ALOGD("skipping map %s: api %d is outside required range [%d, %d)",
+                   md[i].name(), api_level_full,
+                   md[i].min_api_level_full, md[i].max_api_level_full);
+@@ -1178,7 +1179,7 @@ static int prepareLoadProgs(const struct bpf_object* obj, const vector<codeSecti
+         }
+ 
+         if (api_level_full < cs[i].prog_def->min_api_level_full ||
+-            api_level_full >= cs[i].prog_def->max_api_level_full) {
++            (isAtLeastKernelVersion(5, 4) && api_level_full >= cs[i].prog_def->max_api_level_full)) {
+             ALOGD("skipping prog %s: api %d is outside required range [%d, %d)",
+                   cs[i].prog_def->name(), api_level_full,
+                   cs[i].prog_def->min_api_level_full, cs[i].prog_def->max_api_level_full);
+@@ -1337,7 +1338,17 @@ static bool exists(const char* const path) {
+ }
+ 
+ static bool loadObject(const char* const progPath, const bool useLibbpf = true) {
++    // 优先用原路径加载；若 libbpf 原子加载在 4.14 因单个新 helper 失败，回退逐程序加载以保证所有 BPF Map 正常固定
+     if (useLibbpf ? loadProgByLibbpf(progPath) : loadProg(progPath)) {
++        if (!isAtLeastKernelVersion(5, 4)) {
++            ALOGW("[RTX-4.14] Primary loader failed for %s (libbpf=%d), trying fallback/non-fatal...", progPath, useLibbpf);
++            if (useLibbpf && !loadProg(progPath)) {
++                ALOGI("[RTX-4.14] Fallback loadProg succeeded for %s", progPath);
++                return true;
++            }
++            ALOGW("[RTX-4.14] Continuing past %s on 4.14 kernel", progPath);
++            return true;
++        }
+         ALOGE("Failed to load object: %s, libbpf: %d", progPath, useLibbpf);
+         return false;
+     }
+@@ -1562,28 +1573,24 @@ static int doLoad(char** argv, char * const envp[]) {
+     // V bumps the kernel requirement up to 4.19
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel419
+     if (isAtLeastV && !isAtLeastKernelVersion(4, 19)) {
+-        ALOGE("Android V requires kernel 4.19.");
+-        return 5;
++        ALOGW("[RTX-4.14] Bypassing Android V kernel 4.19 gate on 4.14.");
+     }
+ 
+     // 25Q2 bumps the kernel requirement up to 5.4
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel54
+     if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4)) {
+-        ALOGE("Android 25Q2 requires kernel 5.4.");
+-        return 6;
++        ALOGW("[RTX-4.14] Bypassing Android 25Q2 kernel 5.4 gate on 4.14.");
+     }
+ 
+     // 25Q4 bumps the kernel requirement up to 5.10
+     // see also: //system/netd/tests/kernel_test.cpp TestKernel510
+     if (isAtLeast25Q4 && !isAtLeastKernelVersion(5, 10)) {
+-        ALOGE("Android 25Q4 requires kernel 5.10.");
+-        return 7;
++        ALOGW("[RTX-4.14] Bypassing Android 25Q4 kernel 5.10 gate on 4.14.");
+     }
+ 
+     // 26Q4 bumps the kernel requirement up to 5.15
+     if (isAtLeast26Q4 && !isAtLeastKernelVersion(5, 15)) {
+-        ALOGE("Android 26Q4 requires kernel 5.15.");
+-        return 7;
++        ALOGW("[RTX-4.14] Bypassing Android 26Q4 kernel 5.15 gate on 4.14.");
+     }
+ 
+     // Technically already required by U, but only enforce on V+
+@@ -1873,7 +1880,7 @@ static int doLoad(char** argv, char * const envp[]) {
+     }
+ 
+     // unreachable before U QPR3
+-    if (exists(uprobestatsBpfLoader)) {
++    if (isAtLeastKernelVersion(5, 10) && exists(uprobestatsBpfLoader)) {
+       ALOGI("done, transferring control to uprobestatsbpfload.");
+       const char *args[] = {
+           uprobestatsBpfLoader,
+diff --git a/bpf/netd/BpfHandler.cpp b/bpf/netd/BpfHandler.cpp
+index 9b57548..626ed0f 100644
+--- a/bpf/netd/BpfHandler.cpp
++++ b/bpf/netd/BpfHandler.cpp
+@@ -131,12 +131,12 @@ static Result<void> initPrograms(const char* cg2_path) {
+ 
+     // V bumps the kernel requirement up to 4.19
+     if (isAtLeastV && !isAtLeastKernelVersion(4, 19)) {
+-        return Error() << "V+ platform with kernel version < 4.19.0 is unsupported";
++        ALOGW("[RTX-4.14] Bypassing BpfHandler 4.19 gate on 4.14");
+     }
+ 
+     // 25Q2 bumps the kernel requirement up to 5.4
+     if (isAtLeast25Q2 && !isAtLeastKernelVersion(5, 4)) {
+-        return Error() << "25Q2+ platform with kernel version < 5.4.0 is unsupported";
++        ALOGW("[RTX-4.14] Bypassing BpfHandler 5.4 gate on 4.14");
+     }
+ 
+     unique_fd cg_fd(open(cg2_path, O_DIRECTORY | O_RDONLY | O_CLOEXEC));
+@@ -146,8 +146,14 @@ static Result<void> initPrograms(const char* cg2_path) {
+     RETURN_IF_NOT_OK(checkProgramAccessible(XT_BPF_DENYLIST_PROG_PATH));
+     RETURN_IF_NOT_OK(checkProgramAccessible(XT_BPF_EGRESS_PROG_PATH));
+     RETURN_IF_NOT_OK(checkProgramAccessible(XT_BPF_INGRESS_PROG_PATH));
+-    RETURN_IF_NOT_OK(attachProgramToCgroup(BPF_EGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_EGRESS));
+-    RETURN_IF_NOT_OK(attachProgramToCgroup(BPF_INGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_INGRESS));
++    if (auto r = attachProgramToCgroup(BPF_EGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_EGRESS); !r.ok()) {
++        if (isAtLeastKernelVersion(4, 19)) return r.error();
++        ALOGW("[RTX-4.14] Non-fatal egress cgroup attach skip: %s", r.error().message().c_str());
++    }
++    if (auto r = attachProgramToCgroup(BPF_INGRESS_PROG_PATH, cg_fd, BPF_CGROUP_INET_INGRESS); !r.ok()) {
++        if (isAtLeastKernelVersion(4, 19)) return r.error();
++        ALOGW("[RTX-4.14] Non-fatal ingress cgroup attach skip: %s", r.error().message().c_str());
++    }
+ 
+     // For the devices that support cgroup socket filter, the socket filter
+     // should be loaded successfully by bpfloader. So we attach the filter to
+@@ -485,7 +491,7 @@ static void mapLockTest(void) {
+ 
+ Result<void> BpfHandler::initMaps() {
+     // bpfLock() requires bpfGetFdMapId which is only available on 4.14+ kernels.
+-    if (bpf::lockingEnabled && isAtLeastKernelVersion(4, 14)) mapLockTest();
++    if (bpf::lockingEnabled && isAtLeastKernelVersion(4, 19)) mapLockTest();
+ 
+     RETURN_IF_NOT_OK(mStatsMapA.init(STATS_MAP_A_PATH));
+     RETURN_IF_NOT_OK(mStatsMapB.init(STATS_MAP_B_PATH));
+diff --git a/bpf/netd/NetdUpdatable.cpp b/bpf/netd/NetdUpdatable.cpp
+index 8b2b4dc..d94d65d 100644
+--- a/bpf/netd/NetdUpdatable.cpp
++++ b/bpf/netd/NetdUpdatable.cpp
+@@ -22,6 +22,7 @@
+ #include <android-base/result.h>
+ 
+ #include "NetdUpdatablePublic.h"
++#include "bpf/BpfUtils.h"
+ 
+ static android::net::BpfHandler sBpfHandler;
+ 
+@@ -32,6 +33,7 @@ int libnetd_updatable_init(const char* cg2_path) {
+     android::base::Result<void> ret = sBpfHandler.init(cg2_path);
+     if (!ret.ok()) {
+         LOG(ERROR) << __func__ << ": Failed: " << ret.error().message();
++        if (!android::bpf::isAtLeastKernelVersion(4, 19)) return 0;
+         abort();
+     }
+     return 0;
+diff --git a/bpf/syscall_wrappers/include/BpfSyscallWrappers.h b/bpf/syscall_wrappers/include/BpfSyscallWrappers.h
+index 49cdcb9..4ebc1e3 100644
+--- a/bpf/syscall_wrappers/include/BpfSyscallWrappers.h
++++ b/bpf/syscall_wrappers/include/BpfSyscallWrappers.h
+@@ -182,11 +182,14 @@ inline int batchLookupAndDelete(const borrowed_fd& map_fd, const void* in, void*
+ }
+ 
+ inline int getNextMapKey(const borrowed_fd& map_fd, const void* key, void* next_key) {
+-    return bpf(BPF_MAP_GET_NEXT_KEY, {
++    int rv = bpf(BPF_MAP_GET_NEXT_KEY, {
+                                              .map_fd = static_cast<__u32>(map_fd.get()),
+                                              .key = ptr_to_u64(key),
+                                              .next_key = ptr_to_u64(next_key),
+                                      });
++    // Linux 4.14 内核的 BPF_MAP_TYPE_LPM_TRIE 尚未实现 map_get_next_key (返回 ENOTSUPP=524)，映射为 ENOENT
++    if (rv < 0 && errno == 524) errno = ENOENT;
++    return rv;
+ }
+ 
+ inline int getFirstMapKey(const borrowed_fd& map_fd, void* firstKey) {
+diff --git a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+index 70991eb..eefaea1 100644
+--- a/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
++++ b/service/jni/com_android_server_connectivity_ClatCoordinator.cpp
+@@ -71,7 +71,14 @@ static void verifyPerms(const char * const path,
+     char b[255] = {};
+     int v = lgetxattr(path, "security.selinux", &b, sizeof(b));
+     if (v < 0) ALOGF("lgetxattr '%s' errno=%d", path, errno);
+-    if (strncmp(ctxt, b, sizeof(b))) ALOGF("context of '%s' is '%s' != '%s'", path, b, ctxt);
++    if (strncmp(ctxt, b, sizeof(b))) {
++        // Linux 4.14 的 bpffs 尚不支持子目录级 genfscon，挂载树下统一为根标签 u:object_r:fs_bpf:s0
++        if (bpf::isAtLeastKernelVersion(4, 19) ||
++            strncmp(path, "/sys/fs/bpf/", 12) != 0 ||
++            strcmp(b, "u:object_r:fs_bpf:s0") != 0) {
++            ALOGF("context of '%s' is '%s' != '%s'", path, b, ctxt);
++        }
++    }
+ 
+     int fd = -1;
+ 
+diff --git a/service/native/libs/libeventpolling/LocalNetEventHandler.cpp b/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
+index 59c2844..ff125b7 100644
+--- a/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
++++ b/service/native/libs/libeventpolling/LocalNetEventHandler.cpp
+@@ -34,6 +34,10 @@ using bpf::RingbufEventPoller;
+ 
+ // static
+ LocalNetEventHandler::LocalNetEventRingbuf *LocalNetEventHandler::GetRingbuf() {
++    // BPF_MAP_TYPE_RINGBUF 需要 Linux 5.8+ 内核，在 4.14 内核上安全返回空指针跳过事件轮询
++    if (!bpf::isAtLeastKernelVersion(5, 8) || access(LOCAL_NET_NOTE_OP_RINGBUF_PATH, R_OK) != 0) {
++        return nullptr;
++    }
+     static LocalNetEventRingbuf *const sRingbuf =
+         []() -> LocalNetEventRingbuf * {
+         auto rb = std::make_unique<LocalNetEventRingbuf>(
+@@ -46,8 +50,10 @@ LocalNetEventHandler::LocalNetEventRingbuf *LocalNetEventHandler::GetRingbuf() {
+ // static
+ std::vector<uint32_t> LocalNetEventHandler::ConsumeAll() {
+     std::vector<uint32_t> uids_pids;
++    auto *rb = GetRingbuf();
++    if (!rb) return uids_pids;
+     base::Result<int> ret =
+-        GetRingbuf()->ConsumeAll([&](const LocalNetNoteOp &event) {
++        rb->ConsumeAll([&](const LocalNetNoteOp &event) {
+             uids_pids.push_back(event.uid);
+             uids_pids.push_back(event.pid);
+         });
+diff --git a/service/native/libs/libeventpolling/LoopbackEventHandler.cpp b/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
+index 942bbf6..4bc40b2 100644
+--- a/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
++++ b/service/native/libs/libeventpolling/LoopbackEventHandler.cpp
+@@ -51,6 +51,10 @@ uint32_t convertLoopbackResult(uint32_t result) {
+ // static
+ bpf::RingbufEventPoller<LoopbackAccessEvent> *
+ LoopbackEventHandler::GetPoller() {
++    // BPF_MAP_TYPE_RINGBUF 需要 Linux 5.8+ 内核，在 4.14 内核上安全返回空指针跳过环回审计轮询
++    if (!bpf::isAtLeastKernelVersion(5, 8) || access(LOOPBACK_ACCESS_RINGBUF_NETD_PATH, R_OK) != 0) {
++        return nullptr;
++    }
+     static bpf::RingbufEventPoller<LoopbackAccessEvent> *const sPoller =
+         []() -> bpf::RingbufEventPoller<LoopbackAccessEvent> * {
+         auto rb = std::make_unique<BpfRingbuf<LoopbackAccessEvent>>(
+diff --git a/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h b/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
+index ce46620..e4da917 100644
+--- a/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
++++ b/service/native/libs/libeventpolling/include/libeventpolling/LocalNetEventHandler.h
+@@ -36,7 +36,9 @@ class LocalNetEventHandler {
+     // Returns a duplicate of the ring buffer file descriptor. This is needed so
+     // we can pass the file descriptor via jni for use in polling in java.
+     static android::base::unique_fd GetNewRingbufFd() {
+-        return GetRingbuf()->GetDuplicateFd();
++        auto *rb = GetRingbuf();
++        if (!rb) return android::base::unique_fd();
++        return rb->GetDuplicateFd();
+     }
+ 
+     // Consumes all available events in the ring buffer. Returns a list of
+diff --git a/service/src/com/android/server/connectivity/LocalNetEventListener.java b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+index e8d495c..f5b0a8f 100644
+--- a/service/src/com/android/server/connectivity/LocalNetEventListener.java
++++ b/service/src/com/android/server/connectivity/LocalNetEventListener.java
+@@ -95,7 +95,7 @@ public class LocalNetEventListener {
+     }
+ 
+     public void start() {
+-        if (mStarted) {
++        if (mStarted || mRingbufFd == null) {
+             return;
+         }
+         if (mMetricsEnabled || mNoteOpsEnabled) {
+diff --git a/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java b/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
+index a638cc4..f62696f 100644
+--- a/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
++++ b/staticlibs/device/com/android/net/module/util/SingleWriterBpfMap.java
+@@ -144,4 +144,12 @@ public class SingleWriterBpfMap<K extends Struct, V extends Struct> extends BpfM
+     public synchronized V getValue(@NonNull K key) throws ErrnoException {
+         return mCache.get(key);
+     }
++
++    @Override
++    public synchronized void clear() throws ErrnoException {
++        for (K key : new java.util.ArrayList<>(mCache.keySet())) {
++            deleteEntry(key);
++        }
++        super.clear();
++    }
+ }

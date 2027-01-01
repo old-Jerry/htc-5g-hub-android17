@@ -1,3 +1,6 @@
 type vendor_sysfs_rtx_sleep, fs_type, sysfs_type;
 allow vendor_init vendor_sysfs_rtx_sleep:file rw_file_perms;
 allow hal_lineage_health_default sysfs_batteryinfo:file rw_file_perms;
+allow hal_light_default sysfs_leds:dir r_dir_perms;
+allow hal_light_default sysfs_leds:file rw_file_perms;
+allow hal_light_default sysfs_leds:lnk_file r_file_perms;

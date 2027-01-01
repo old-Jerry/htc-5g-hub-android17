@@ -72,24 +72,9 @@
         <interface><name>IHealth</name><instance>default</instance></interface>
     </hal>
     <hal format="hidl" optional="true">
-        <name>android.hardware.power</name>
-        <version>1.2</version>
-        <interface><name>IPower</name><instance>default</instance></interface>
-    </hal>
-    <hal format="hidl" optional="true">
-        <name>android.hardware.soundtrigger</name>
-        <version>2.1</version>
-        <interface><name>ISoundTriggerHw</name><instance>default</instance></interface>
-    </hal>
-    <hal format="hidl" optional="true">
         <name>android.hardware.thermal</name>
         <version>1.0</version>
         <interface><name>IThermal</name><instance>default</instance></interface>
-    </hal>
-    <hal format="hidl" optional="true">
-        <name>android.hardware.wifi</name>
-        <version>1.2</version>
-        <interface><name>IWifi</name><instance>default</instance></interface>
     </hal>
     <hal format="hidl" optional="true">
         <name>com.htc.radio</name>
@@ -100,11 +85,6 @@
         <name>com.qualcomm.qti.ant</name>
         <version>1.0</version>
         <interface><name>IAntHci</name><instance>default</instance></interface>
-    </hal>
-    <hal format="hidl" optional="true">
-        <name>com.qualcomm.qti.bluetooth_audio</name>
-        <version>1.0</version>
-        <interface><name>IBluetoothAudio</name><instance>default</instance></interface>
     </hal>
     <hal format="hidl" optional="true">
         <name>vendor.qti.data.factory</name>

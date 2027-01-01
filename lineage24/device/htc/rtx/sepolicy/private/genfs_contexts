@@ -1,1 +1,1 @@
-genfscon sysfs /devices/virtual/htc_fan/max31760 u:object_r:rtxhub_fan:s0
+# max31760 风扇节点统一在 vendor/genfs_contexts 标记为公共 sysfs_thermal，兼顾厂商 thermal-engine 与 rtxhubd 访问。

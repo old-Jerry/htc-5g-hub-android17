@@ -6,10 +6,14 @@
 #include <media/stagefright/omx/1.0/OmxStore.h>
 #include "minijail.h"
 
+#include "../../shims/vndbinder_v28_init.h"
+
 int main() {
     using namespace android;
     using namespace android::hardware::media::omx::V1_0;
     signal(SIGPIPE, SIG_IGN);
+    // 在启用 seccomp 沙箱前预先为 libOmxVpp.so 等组件初始化隔离的 libbinder_v28.so (/dev/vndbinder)
+    rtx::initVndBinderV28(4, true);
     SetUpMinijail("/system/etc/seccomp_policy/mediacodec.policy",
                   "/vendor/etc/seccomp_policy/mediacodec.policy");
     ProcessState::initWithDriver("/dev/vndbinder");

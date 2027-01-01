@@ -1,0 +1,15 @@
+# Recovery 模式下初始化 SM8150 DWC3 USB ConfigFS ADB 控制器
+on early-fs
+    setprop sys.usb.configfs 1
+
+on fs
+    wait /dev/block/platform/soc/${ro.boot.bootdevice}
+    symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
+
+on init
+    setprop sys.usb.configfs 1
+    setprop sys.usb.controller a600000.dwc3
+    setprop sys.usb.ffs.aio_compat 1
+
+on boot
+    setprop sys.usb.config adb

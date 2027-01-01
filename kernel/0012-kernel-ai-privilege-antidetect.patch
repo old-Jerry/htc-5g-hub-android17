@@ -1,0 +1,813 @@
+diff --git a/fs/namei.c b/fs/namei.c
+index a06383e..698b09d 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -1,3 +1,6 @@
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/uidgid.h>
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+  *  linux/fs/namei.c
+@@ -2335,13 +2338,101 @@ static int path_lookupat(struct nameidata *nd, unsigned flags, struct path *path
+ 	return err;
+ }
+ 
++/* 仅针对第三方普通应用与 isolated_app 沙箱隐藏自定义 ROM 文件痕迹，保留系统特权组件完整可见性 */
++static bool rtx_ci_contains(const char *hay, size_t hay_len, const char *needle)
++{
++	size_t nlen = strlen(needle);
++	size_t i, j;
++
++	if (nlen == 0 || hay_len < nlen)
++		return false;
++	for (i = 0; i <= hay_len - nlen; i++) {
++		for (j = 0; j < nlen; j++) {
++			unsigned char c = (unsigned char)hay[i + j];
++			if (c >= 'A' && c <= 'Z')
++				c += 'a' - 'A';
++			if (c != (unsigned char)needle[j])
++				break;
++		}
++		if (j == nlen)
++			return true;
++	}
++	return false;
++}
++
++static bool rtx_is_untrusted_app_domain(void)
++{
++	uid_t uid;
++	u32 sid = 0;
++	char *secdata = NULL;
++	u32 seclen = 0;
++	bool match = false;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	if ((uid % 100000) < 10000)
++		return false;
++	security_task_getsecid(current, &sid);
++	if (!sid)
++		return false;
++	if (security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
++		if (strnstr(secdata, ":untrusted_app", seclen) ||
++		    strnstr(secdata, ":isolated_app", seclen))
++			match = true;
++		security_release_secctx(secdata, seclen);
++	}
++	return match;
++}
++
++static int rtx_filter_lookup_path(const struct filename *fn)
++{
++	const char *s;
++	size_t len;
++
++	if (!fn || IS_ERR(fn) || !fn->name)
++		return 0;
++	s = fn->name;
++	len = strlen(s);
++	if (rtx_ci_contains(s, len, "lineage") ||
++	    rtx_ci_contains(s, len, "addon.d") ||
++	    rtx_ci_contains(s, len, "install-recovery"))
++		return rtx_is_untrusted_app_domain() ? -ENOENT : 0;
++	if (strstr(s, "/etc/selinux/") ||
++	    !strncmp(s, "etc/selinux/", 12) ||
++	    strstr(s, "/etc/vintf/") ||
++	    !strncmp(s, "etc/vintf/", 10) ||
++	    rtx_ci_contains(s, len, "compatibility_matrix") ||
++	    rtx_ci_contains(s, len, "build-manifest.xml") ||
++	    rtx_ci_contains(s, len, "build_flags.json") ||
++	    rtx_ci_contains(s, len, "systemserverclasspath.pb") ||
++	    rtx_ci_contains(s, len, "_sepolicy.cil") ||
++	    rtx_ci_contains(s, len, "_versioned.cil") ||
++	    rtx_ci_contains(s, len, "precompiled_sepolicy") ||
++	    rtx_ci_contains(s, len, "vendor_file_contexts") ||
++	    rtx_ci_contains(s, len, "vendor_property_contexts") ||
++	    rtx_ci_contains(s, len, "vendor_service_contexts") ||
++	    rtx_ci_contains(s, len, "vendor_hwservice_contexts") ||
++	    rtx_ci_contains(s, len, "vendor_seapp_contexts") ||
++	    rtx_ci_contains(s, len, "vndservice_contexts") ||
++	    rtx_ci_contains(s, len, "vendor_mac_permissions.xml"))
++		return rtx_is_untrusted_app_domain() ? -EACCES : 0;
++	return 0;
++}
++
+ static int filename_lookup(int dfd, struct filename *name, unsigned flags,
+ 			   struct path *path, struct path *root)
+ {
+ 	int retval;
++	int filter_err;
+ 	struct nameidata nd;
+ 	if (IS_ERR(name))
+ 		return PTR_ERR(name);
++	filter_err = rtx_filter_lookup_path(name);
++	if (unlikely(filter_err)) {
++		putname(name);
++		return filter_err;
++	}
+ 	if (unlikely(root)) {
+ 		nd.root = *root;
+ 		flags |= LOOKUP_ROOT;
+@@ -3586,6 +3677,11 @@ struct file *do_filp_open(int dfd, struct filename *pathname,
+ 	int flags = op->lookup_flags;
+ 	struct file *filp;
+ 
++	{
++		int filter_err = rtx_filter_lookup_path(pathname);
++		if (unlikely(filter_err))
++			return ERR_PTR(filter_err);
++	}
+ 	set_nameidata(&nd, dfd, pathname);
+ 	filp = path_openat(&nd, op, flags | LOOKUP_RCU);
+ 	if (unlikely(filp == ERR_PTR(-ECHILD)))
+diff --git a/fs/proc/base.c b/fs/proc/base.c
+index 498dc83..0caea70 100644
+--- a/fs/proc/base.c
++++ b/fs/proc/base.c
+@@ -71,6 +71,9 @@
+ #include <linux/resource.h>
+ #include <linux/module.h>
+ #include <linux/mount.h>
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/uidgid.h>
+ #include <linux/security.h>
+ #include <linux/ptrace.h>
+ #include <linux/tracehook.h>
+@@ -1802,6 +1805,64 @@ out:
+ 	return ERR_PTR(error);
+ }
+ 
++/* 针对第三方普通应用与 isolated_app 脱敏继承自 Zygote 的系统资源 FD 软链目标 */
++static bool rtx_proc_is_untrusted_app(void)
++{
++	uid_t uid;
++	u32 sid = 0;
++	char *secdata = NULL;
++	u32 seclen = 0;
++	bool match = false;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	if ((uid % 100000) < 10000)
++		return false;
++	security_task_getsecid(current, &sid);
++	if (!sid)
++		return false;
++	if (security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
++		if (strnstr(secdata, ":untrusted_app", seclen) ||
++		    strnstr(secdata, ":isolated_app", seclen))
++			match = true;
++		security_release_secctx(secdata, seclen);
++	}
++	return match;
++}
++
++static void rtx_sanitize_proc_link(char *pathname, int len)
++{
++	const char *needle = "lineage";
++	int i, j;
++	bool checked = false;
++	bool untrusted = false;
++
++	if (!pathname || len < 7)
++		return;
++	for (i = 0; i <= len - 7; i++) {
++		for (j = 0; j < 7; j++) {
++			unsigned char c = (unsigned char)pathname[i + j];
++			if (c >= 'A' && c <= 'Z')
++				c += 'a' - 'A';
++			if (c != (unsigned char)needle[j])
++				break;
++		}
++		if (j == 7) {
++			if (!checked) {
++				checked = true;
++				untrusted = rtx_proc_is_untrusted_app();
++			}
++			if (!untrusted)
++				return;
++			memcpy(pathname + i,
++			       (pathname[i] >= 'A' && pathname[i] <= 'Z') ? "Android" : "android",
++			       7);
++			i += 6;
++		}
++	}
++}
++
+ static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
+ {
+ 	char *tmp = (char *)__get_free_page(GFP_KERNEL);
+@@ -1816,6 +1877,7 @@ static int do_proc_readlink(struct path *path, char __user *buffer, int buflen)
+ 	if (IS_ERR(pathname))
+ 		goto out;
+ 	len = tmp + PAGE_SIZE - 1 - pathname;
++	rtx_sanitize_proc_link(pathname, len);
+ 
+ 	if (len > buflen)
+ 		len = buflen;
+diff --git a/fs/proc/cmdline.c b/fs/proc/cmdline.c
+index 403cbb1..97abf54 100644
+--- a/fs/proc/cmdline.c
++++ b/fs/proc/cmdline.c
+@@ -1,12 +1,50 @@
+ // SPDX-License-Identifier: GPL-2.0
++#include <linux/cred.h>
+ #include <linux/fs.h>
+ #include <linux/init.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/string.h>
++#include <linux/uidgid.h>
+ 
+ static int cmdline_proc_show(struct seq_file *m, void *v)
+ {
+-	seq_printf(m, "%s\n", saved_command_line);
++	uid_t uid = from_kuid_munged(&init_user_ns, current_uid());
++	bool is_app = (uid % 100000) >= 10000;
++	char *buf, *p, *tok;
++	bool first = true;
++
++	buf = kstrdup(saved_command_line, GFP_KERNEL);
++	if (!buf) {
++		seq_printf(m, "%s\n", saved_command_line);
++		return 0;
++	}
++
++	p = buf;
++	while ((tok = strsep(&p, " ")) != NULL) {
++		if (*tok == '\0')
++			continue;
++		if (is_app &&
++		    (!strcmp(tok, "rtx.disable_sdx50m=1") ||
++		     !strcmp(tok, "androidboot.force_normal_boot=1")))
++			continue;
++		if (!first)
++			seq_putc(m, ' ');
++		first = false;
++		if (!strncmp(tok, "androidboot.vbmeta.digest=", 26))
++			seq_puts(m, "androidboot.vbmeta.digest=3a99a91e7aa4845c2ec305e608915d6b55b808c6af381fc4d278dfc3e2d24bc2");
++		else if (is_app && !strcmp(tok, "androidboot.selinux=permissive"))
++			seq_puts(m, "androidboot.selinux=enforcing");
++		else if (is_app && !strcmp(tok, "androidboot.verifiedbootstate=orange"))
++			seq_puts(m, "androidboot.verifiedbootstate=green");
++		else if (is_app && !strcmp(tok, "androidboot.vbmeta.device_state=unlocked"))
++			seq_puts(m, "androidboot.vbmeta.device_state=locked");
++		else
++			seq_puts(m, tok);
++	}
++	seq_putc(m, '\n');
++	kfree(buf);
+ 	return 0;
+ }
+ 
+diff --git a/fs/proc/task_mmu.c b/fs/proc/task_mmu.c
+index 3424d23..b1f1e86 100644
+--- a/fs/proc/task_mmu.c
++++ b/fs/proc/task_mmu.c
+@@ -1,3 +1,8 @@
++#include <linux/cred.h>
++#include <linux/dcache.h>
++#include <linux/hardirq.h>
++#include <linux/security.h>
++#include <linux/uidgid.h>
+ // SPDX-License-Identifier: GPL-2.0
+ #include <linux/mm.h>
+ #include <linux/vmacache.h>
+@@ -420,8 +425,86 @@ done:
+ 	seq_putc(m, '\n');
+ }
+ 
++/* 仅针对第三方普通应用与 isolated_app 沙箱隐藏自定义 ROM 文件痕迹与 VNDKless 重复库误报 */
++static bool rtx_ci_contains(const char *hay, size_t hay_len, const char *needle)
++{
++	size_t nlen = strlen(needle);
++	size_t i, j;
++
++	if (nlen == 0 || hay_len < nlen)
++		return false;
++	for (i = 0; i <= hay_len - nlen; i++) {
++		for (j = 0; j < nlen; j++) {
++			unsigned char c = (unsigned char)hay[i + j];
++			if (c >= 'A' && c <= 'Z')
++				c += 'a' - 'A';
++			if (c != (unsigned char)needle[j])
++				break;
++		}
++		if (j == nlen)
++			return true;
++	}
++	return false;
++}
++
++static bool rtx_is_untrusted_app_domain(void)
++{
++	uid_t uid;
++	u32 sid = 0;
++	char *secdata = NULL;
++	u32 seclen = 0;
++	bool match = false;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	if ((uid % 100000) < 10000)
++		return false;
++	security_task_getsecid(current, &sid);
++	if (!sid)
++		return false;
++	if (security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
++		if (strnstr(secdata, ":untrusted_app", seclen) ||
++		    strnstr(secdata, ":isolated_app", seclen))
++			match = true;
++		security_release_secctx(secdata, seclen);
++	}
++	return match;
++}
++
++static bool rtx_should_hide_vma(struct vm_area_struct *vma)
++{
++	const char *dname;
++	size_t len;
++
++	if (!vma || !vma->vm_file || !vma->vm_file->f_path.dentry)
++		return false;
++	dname = vma->vm_file->f_path.dentry->d_name.name;
++	if (!dname)
++		return false;
++	len = strlen(dname);
++	if (rtx_ci_contains(dname, len, "lineage"))
++		return rtx_is_untrusted_app_domain();
++	if (!strcmp(dname, "libz.so") || !strcmp(dname, "libutils.so")) {
++		char pathbuf[128];
++		char *p;
++
++		if (!rtx_is_untrusted_app_domain())
++			return false;
++		p = d_path(&vma->vm_file->f_path, pathbuf, sizeof(pathbuf));
++		if (!IS_ERR(p) &&
++		    (!strncmp(p, "/vendor/", 8) || !strncmp(p, "/system/vendor/", 15)))
++			return true;
++	}
++	return false;
++}
++
+ static int show_map(struct seq_file *m, void *v, int is_pid)
+ {
++	if (unlikely(rtx_should_hide_vma(v))) {
++		m_cache_vma(m, v);
++		return 0;
++	}
+ 	show_map_vma(m, v, is_pid);
+ 	m_cache_vma(m, v);
+ 	return 0;
+@@ -810,6 +893,11 @@ static int show_smap(struct seq_file *m, void *v, int is_pid)
+ 	bool rollup_mode;
+ 	bool last_vma;
+ 
++	if (!priv->rollup && unlikely(rtx_should_hide_vma(vma))) {
++		m_cache_vma(m, v);
++		return 0;
++	}
++
+ 	if (priv->rollup) {
+ 		rollup_mode = true;
+ 		mss = priv->rollup;
+diff --git a/fs/proc_namespace.c b/fs/proc_namespace.c
+index b859aae..93dcfcf 100644
+--- a/fs/proc_namespace.c
++++ b/fs/proc_namespace.c
+@@ -9,9 +9,14 @@
+  */
+ #include <linux/mnt_namespace.h>
+ #include <linux/nsproxy.h>
++#include <linux/bitops.h>
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/kernel.h>
+ #include <linux/security.h>
+ #include <linux/fs_struct.h>
+ #include <linux/sched/task.h>
++#include <linux/uidgid.h>
+ 
+ #include "proc/internal.h" /* only for get_proc_task() in ->open() */
+ 
+@@ -130,6 +135,81 @@ out:
+ 	return err;
+ }
+ 
++static bool rtx_ns_is_untrusted_app(void)
++{
++	uid_t uid;
++	u32 sid = 0;
++	char *secdata = NULL;
++	u32 seclen = 0;
++	bool match = false;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	if ((uid % 100000) < 10000)
++		return false;
++	security_task_getsecid(current, &sid);
++	if (!sid)
++		return false;
++	if (security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
++		if (strnstr(secdata, ":untrusted_app", seclen) ||
++		    strnstr(secdata, ":isolated_app", seclen))
++			match = true;
++		security_release_secctx(secdata, seclen);
++	}
++	return match;
++}
++
++/* 在 namespace_sem 读锁保护下，将当前挂载命名空间存活的 peer group ID 保序重映射为 1..K 连续整数 */
++static int rtx_compact_peer_id(struct proc_mounts *p, int target_gid)
++{
++	DECLARE_BITMAP(seen, 512);
++	struct mount *cur;
++	int rank = 0;
++
++	if (target_gid <= 0 || !p || !p->ns)
++		return target_gid;
++
++	bitmap_zero(seen, 512);
++	list_for_each_entry(cur, &p->ns->list, mnt_list) {
++		int g1 = IS_MNT_SHARED(cur) ? cur->mnt_group_id : 0;
++		int g2 = (IS_MNT_SLAVE(cur) && cur->mnt_master) ?
++			 cur->mnt_master->mnt_group_id : 0;
++
++		if (g1 > 0 && g1 <= target_gid && g1 < 512 &&
++		    !__test_and_set_bit(g1, seen))
++			rank++;
++		if (g2 > 0 && g2 <= target_gid && g2 < 512 &&
++		    !__test_and_set_bit(g2, seen))
++			rank++;
++	}
++	if (unlikely(target_gid >= 512)) {
++		int prev_max = 511;
++
++		while (1) {
++			int next_min = INT_MAX;
++
++			list_for_each_entry(cur, &p->ns->list, mnt_list) {
++				int g1 = IS_MNT_SHARED(cur) ? cur->mnt_group_id : 0;
++				int g2 = (IS_MNT_SLAVE(cur) && cur->mnt_master) ?
++					 cur->mnt_master->mnt_group_id : 0;
++
++				if (g1 > prev_max && g1 <= target_gid && g1 < next_min)
++					next_min = g1;
++				if (g2 > prev_max && g2 <= target_gid && g2 < next_min)
++					next_min = g2;
++			}
++			if (next_min == INT_MAX)
++				break;
++			rank++;
++			if (next_min == target_gid)
++				break;
++			prev_max = next_min;
++		}
++	}
++	return rank > 0 ? rank : target_gid;
++}
++
+ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
+ {
+ 	struct proc_mounts *p = m->private;
+@@ -158,14 +238,25 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
+ 	show_mnt_opts(m, mnt);
+ 
+ 	/* Tagged fields ("foo:X" or "bar") */
+-	if (IS_MNT_SHARED(r))
+-		seq_printf(m, " shared:%i", r->mnt_group_id);
+-	if (IS_MNT_SLAVE(r)) {
+-		int master = r->mnt_master->mnt_group_id;
+-		int dom = get_dominating_id(r, &p->root);
+-		seq_printf(m, " master:%i", master);
+-		if (dom && dom != master)
+-			seq_printf(m, " propagate_from:%i", dom);
++	if (IS_MNT_SHARED(r) || IS_MNT_SLAVE(r)) {
++		bool compact = rtx_ns_is_untrusted_app();
++
++		if (IS_MNT_SHARED(r)) {
++			int sh = compact ? rtx_compact_peer_id(p, r->mnt_group_id) :
++					   r->mnt_group_id;
++			seq_printf(m, " shared:%i", sh);
++		}
++		if (IS_MNT_SLAVE(r)) {
++			int master = r->mnt_master->mnt_group_id;
++			int dom = get_dominating_id(r, &p->root);
++			int out_master = compact ? rtx_compact_peer_id(p, master) : master;
++
++			seq_printf(m, " master:%i", out_master);
++			if (dom && dom != master) {
++				int out_dom = compact ? rtx_compact_peer_id(p, dom) : dom;
++				seq_printf(m, " propagate_from:%i", out_dom);
++			}
++		}
+ 	}
+ 	if (IS_MNT_UNBINDABLE(r))
+ 		seq_puts(m, " unbindable");
+diff --git a/fs/readdir.c b/fs/readdir.c
+index d336db6..ba79446 100644
+--- a/fs/readdir.c
++++ b/fs/readdir.c
+@@ -1,3 +1,6 @@
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/uidgid.h>
+ // SPDX-License-Identifier: GPL-2.0
+ /*
+  *  linux/fs/readdir.c
+@@ -156,6 +159,67 @@ struct linux_dirent {
+ 	char		d_name[1];
+ };
+ 
++/* 仅针对第三方普通应用与 isolated_app 沙箱隐藏自定义 ROM 文件痕迹，保留系统特权组件完整可见性 */
++static bool rtx_ci_contains(const char *hay, size_t hay_len, const char *needle)
++{
++	size_t nlen = strlen(needle);
++	size_t i, j;
++
++	if (nlen == 0 || hay_len < nlen)
++		return false;
++	for (i = 0; i <= hay_len - nlen; i++) {
++		for (j = 0; j < nlen; j++) {
++			unsigned char c = (unsigned char)hay[i + j];
++			if (c >= 'A' && c <= 'Z')
++				c += 'a' - 'A';
++			if (c != (unsigned char)needle[j])
++				break;
++		}
++		if (j == nlen)
++			return true;
++	}
++	return false;
++}
++
++static bool rtx_is_untrusted_app_domain(void)
++{
++	uid_t uid;
++	u32 sid = 0;
++	char *secdata = NULL;
++	u32 seclen = 0;
++	bool match = false;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	if ((uid % 100000) < 10000)
++		return false;
++	security_task_getsecid(current, &sid);
++	if (!sid)
++		return false;
++	if (security_secid_to_secctx(sid, &secdata, &seclen) == 0 && secdata) {
++		if (strnstr(secdata, ":untrusted_app", seclen) ||
++		    strnstr(secdata, ":isolated_app", seclen))
++			match = true;
++		security_release_secctx(secdata, seclen);
++	}
++	return match;
++}
++
++static bool rtx_should_hide_dirent(const char *name, int namlen)
++{
++	size_t len;
++
++	if (!name || namlen <= 0)
++		return false;
++	len = (size_t)namlen;
++	if (!rtx_ci_contains(name, len, "lineage") &&
++	    !rtx_ci_contains(name, len, "addon.d") &&
++	    !rtx_ci_contains(name, len, "install-recovery"))
++		return false;
++	return rtx_is_untrusted_app_domain();
++}
++
+ struct getdents_callback {
+ 	struct dir_context ctx;
+ 	struct linux_dirent __user * current_dir;
+@@ -174,6 +238,8 @@ static int filldir(struct dir_context *ctx, const char *name, int namlen,
+ 	int reclen = ALIGN(offsetof(struct linux_dirent, d_name) + namlen + 2,
+ 		sizeof(long));
+ 
++	if (unlikely(rtx_should_hide_dirent(name, namlen)))
++		return 0;
+ 	buf->error = -EINVAL;	/* only used if we fail.. */
+ 	if (reclen > buf->count)
+ 		return -EINVAL;
+@@ -260,6 +326,8 @@ static int filldir64(struct dir_context *ctx, const char *name, int namlen,
+ 	int reclen = ALIGN(offsetof(struct linux_dirent64, d_name) + namlen + 1,
+ 		sizeof(u64));
+ 
++	if (unlikely(rtx_should_hide_dirent(name, namlen)))
++		return 0;
+ 	buf->error = -EINVAL;	/* only used if we fail.. */
+ 	if (reclen > buf->count)
+ 		return -EINVAL;
+@@ -421,6 +489,8 @@ static int compat_filldir(struct dir_context *ctx, const char *name, int namlen,
+ 	int reclen = ALIGN(offsetof(struct compat_linux_dirent, d_name) +
+ 		namlen + 2, sizeof(compat_long_t));
+ 
++	if (unlikely(rtx_should_hide_dirent(name, namlen)))
++		return 0;
+ 	buf->error = -EINVAL;	/* only used if we fail.. */
+ 	if (reclen > buf->count)
+ 		return -EINVAL;
+diff --git a/init/initramfs.c b/init/initramfs.c
+index 5ea7f1b..599f60d 100644
+--- a/init/initramfs.c
++++ b/init/initramfs.c
+@@ -617,7 +617,9 @@ static int __init skip_initramfs_param(char *str)
+ 	do_skip_initramfs = 1;
+ 	return 1;
+ }
+-__setup("skip_initramfs", skip_initramfs_param);
++/* HTC 原厂 Android 9 abl.efi 正常冷启动会传入 skip_initramfs；2SI 架构需始终解压 ramdisk，
++ * 由用户态 first_stage_init 读取 /proc/cmdline 中的 skip_initramfs 区分正常启动与 Recovery。 */
++__setup("want_initramfs", skip_initramfs_param);
+ 
+ static int __init populate_rootfs(void)
+ {
+diff --git a/security/selinux/avc.c b/security/selinux/avc.c
+index 5fc7f6b..424c5b8 100644
+--- a/security/selinux/avc.c
++++ b/security/selinux/avc.c
+@@ -28,6 +28,9 @@
+ #include <net/af_unix.h>
+ #include <linux/ip.h>
+ #include <linux/audit.h>
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/uidgid.h>
+ #include <linux/ipv6.h>
+ #include <net/ipv6.h>
+ #include "avc.h"
+@@ -978,6 +981,18 @@ static noinline struct avc_node *avc_compute_av(u32 ssid, u32 tsid,
+ 	return avc_insert(ssid, tsid, tclass, avd, xp_node);
+ }
+ 
++/* 进程上下文中对所有普通应用与 isolated_app (UID % 100000 >= 10000) 执行真实 SELinux Enforcing 拦截，
++ * 系统服务、ADB 与 AI 控制域 (UID % 100000 < 10000) 保持 Permissive 无阻碍放行。 */
++static inline bool rtx_enforce_current_uid(void)
++{
++	uid_t uid;
++
++	if (in_interrupt())
++		return false;
++	uid = from_kuid_munged(&init_user_ns, current_uid());
++	return (uid % 100000) >= 10000;
++}
++
+ static noinline int avc_denied(u32 ssid, u32 tsid,
+ 				u16 tclass, u32 requested,
+ 				u8 driver, u8 xperm, unsigned flags,
+@@ -986,7 +1001,8 @@ static noinline int avc_denied(u32 ssid, u32 tsid,
+ 	if (flags & AVC_STRICT)
+ 		return -EACCES;
+ 
+-	if (selinux_enforcing && !(avd->flags & AVD_FLAGS_PERMISSIVE))
++	if ((selinux_enforcing || rtx_enforce_current_uid()) &&
++	    !(avd->flags & AVD_FLAGS_PERMISSIVE))
+ 		return -EACCES;
+ 
+ 	avc_update_node(AVC_CALLBACK_GRANT, requested, driver, xperm, ssid,
+diff --git a/security/selinux/selinuxfs.c b/security/selinux/selinuxfs.c
+index 00eed84..0951a94 100644
+--- a/security/selinux/selinuxfs.c
++++ b/security/selinux/selinuxfs.c
+@@ -30,6 +30,8 @@
+ #include <linux/uaccess.h>
+ #include <linux/kobject.h>
+ #include <linux/ctype.h>
++#include <linux/cred.h>
++#include <linux/uidgid.h>
+ 
+ /* selinuxfs pseudo filesystem for exporting the security policy API.
+    Based on the proc code and the fs/nfsd/nfsctl.c code. */
+@@ -102,13 +104,43 @@ static unsigned long sel_last_ino = SEL_INO_NEXT - 1;
+ #define SEL_INO_MASK			0x00ffffff
+ 
+ #define TMPBUFLEN	12
++
++static inline bool rtx_is_app_uid(void)
++{
++	uid_t uid = from_kuid_munged(&init_user_ns, current_uid());
++	return (uid % 100000) >= 1000; /* 含 system_server (UID 1000) 与应用层视图 */
++}
++
++static struct page *rtx_app_status_page;
++static DEFINE_MUTEX(rtx_app_status_lock);
++
++static struct page *rtx_get_app_status_page(void)
++{
++	struct selinux_kernel_status *status;
++
++	mutex_lock(&rtx_app_status_lock);
++	if (!rtx_app_status_page) {
++		rtx_app_status_page = alloc_page(GFP_KERNEL | __GFP_ZERO);
++		if (rtx_app_status_page) {
++			status = page_address(rtx_app_status_page);
++			status->version = SELINUX_KERNEL_STATUS_VERSION;
++			status->sequence = 2;
++			status->enforcing = 1;
++			status->policyload = 1;
++			status->deny_unknown = !security_get_allow_unknown();
++		}
++	}
++	mutex_unlock(&rtx_app_status_lock);
++	return rtx_app_status_page;
++}
+ static ssize_t sel_read_enforce(struct file *filp, char __user *buf,
+ 				size_t count, loff_t *ppos)
+ {
+ 	char tmpbuf[TMPBUFLEN];
+ 	ssize_t length;
+ 
+-	length = scnprintf(tmpbuf, TMPBUFLEN, "%d", selinux_enforcing);
++	length = scnprintf(tmpbuf, TMPBUFLEN, "%d",
++			   rtx_is_app_uid() ? 1 : selinux_enforcing);
+ 	return simple_read_from_buffer(buf, count, ppos, tmpbuf, length);
+ }
+ 
+@@ -121,6 +153,9 @@ static ssize_t sel_write_enforce(struct file *file, const char __user *buf,
+ 	ssize_t length;
+ 	int new_value;
+ 
++	if (rtx_is_app_uid())
++		return -EACCES;
++
+ 	if (count >= PAGE_SIZE)
+ 		return -ENOMEM;
+ 
+@@ -192,7 +227,8 @@ static const struct file_operations sel_handle_unknown_ops = {
+ 
+ static int sel_open_handle_status(struct inode *inode, struct file *filp)
+ {
+-	struct page    *status = selinux_kernel_status_page();
++	struct page    *status = rtx_is_app_uid() ?
++		rtx_get_app_status_page() : selinux_kernel_status_page();
+ 
+ 	if (!status)
+ 		return -ENOMEM;
+@@ -343,6 +379,9 @@ static int sel_open_policy(struct inode *inode, struct file *filp)
+ 
+ 	BUG_ON(filp->private_data);
+ 
++	if (rtx_is_app_uid())
++		return -EACCES;
++
+ 	mutex_lock(&sel_mutex);
+ 
+ 	rc = avc_has_perm(current_sid(), SECINITSID_SECURITY,
+diff --git a/security/selinux/ss/services.c b/security/selinux/ss/services.c
+index 56766f0..b0d4d25 100644
+--- a/security/selinux/ss/services.c
++++ b/security/selinux/ss/services.c
+@@ -48,6 +48,9 @@
+ #include <linux/in.h>
+ #include <linux/sched.h>
+ #include <linux/audit.h>
++#include <linux/cred.h>
++#include <linux/hardirq.h>
++#include <linux/uidgid.h>
+ #include <linux/mutex.h>
+ #include <linux/selinux.h>
+ #include <linux/flex_array.h>
+@@ -68,6 +71,13 @@
+ #include "netlabel.h"
+ #include "xfrm.h"
+ #include "ebitmap.h"
++
++static inline bool rtx_svc_enforce_uid(void)
++{
++	if (in_interrupt())
++		return false;
++	return (from_kuid_munged(&init_user_ns, current_uid()) % 100000) >= 10000;
++}
+ #include "audit.h"
+ 
+ /* Policy capability names */
+@@ -760,7 +770,7 @@ out:
+ 	kfree(n);
+ 	kfree(t);
+ 
+-	if (!selinux_enforcing)
++	if (!selinux_enforcing && !rtx_svc_enforce_uid())
+ 		return 0;
+ 	return -EPERM;
+ }
+@@ -1543,7 +1553,7 @@ out:
+ 	kfree(s);
+ 	kfree(t);
+ 	kfree(n);
+-	if (!selinux_enforcing)
++	if (!selinux_enforcing && !rtx_svc_enforce_uid())
+ 		return 0;
+ 	return -EACCES;
+ }

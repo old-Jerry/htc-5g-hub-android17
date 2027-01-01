@@ -1,0 +1,254 @@
+diff --git a/android/app/Android.bp b/android/app/Android.bp
+index 016b1cb..142544f 100644
+--- a/android/app/Android.bp
++++ b/android/app/Android.bp
+@@ -132,7 +132,7 @@ cc_library_shared {
+         "libvndksupport",
+     ],
+     sanitize: {
+-        scs: true,
++        scs: false,
+     },
+     apex_available: ["com.android.bt"],
+     min_sdk_version: "36",
+diff --git a/system/audio_hal_interface/Android.bp b/system/audio_hal_interface/Android.bp
+index 7a21ccc..8b5e600 100644
+--- a/system/audio_hal_interface/Android.bp
++++ b/system/audio_hal_interface/Android.bp
+@@ -112,7 +112,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+diff --git a/system/bta/Android.bp b/system/bta/Android.bp
+index ba6b8b4..47cf434 100644
+--- a/system/bta/Android.bp
++++ b/system/bta/Android.bp
+@@ -546,7 +546,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -594,7 +594,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -662,7 +662,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1168,7 +1168,7 @@ cc_test {
+     },
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         // address: See above
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1257,7 +1257,7 @@ cc_test {
+     },
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1323,7 +1323,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1400,7 +1400,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         // address: See below
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1474,7 +1474,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1538,7 +1538,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1607,7 +1607,7 @@ cc_test {
+     header_libs: ["libbluetooth_headers"],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1679,7 +1679,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1743,7 +1743,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1794,7 +1794,7 @@ cc_test {
+ 
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+diff --git a/system/main/Android.bp b/system/main/Android.bp
+index 88305a8..cfde7e4 100644
+--- a/system/main/Android.bp
++++ b/system/main/Android.bp
+@@ -155,7 +155,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+diff --git a/system/stack/Android.bp b/system/stack/Android.bp
+index 512ca1a..8918c8d 100644
+--- a/system/stack/Android.bp
++++ b/system/stack/Android.bp
+@@ -1437,7 +1437,7 @@ cc_test {
+     ],
+     sanitize: {
+         cfi: true,
+-        scs: true,
++        scs: false,
+         address: true,
+         all_undefined: true,
+         integer_overflow: true,
+@@ -1638,7 +1638,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -1689,7 +1689,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -1753,7 +1753,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -1817,7 +1817,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -1907,7 +1907,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -2080,7 +2080,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -2163,7 +2163,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -2235,7 +2235,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },
+@@ -2313,7 +2313,7 @@ cc_test {
+         all_undefined: true,
+         cfi: true,
+         integer_overflow: true,
+-        scs: true,
++        scs: false,
+         diag: {
+             undefined: true,
+         },

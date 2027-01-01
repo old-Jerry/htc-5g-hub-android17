@@ -3,10 +3,16 @@ import /vendor/etc/init/hw/init.htc.common.rc
 import /vendor/etc/init/hw/init.htc.usb.configfs.rc
 
 on init
+    setprop sys.usb.configfs 1
     setprop sys.usb.controller a600000.dwc3
+    setprop vendor.usb.controller a600000.dwc3
     setprop sys.usb.ffs.aio_compat true
 
 on boot
+    # 屏蔽普通应用调用 syslog 读取内核 dmesg 日志的侧信道，保留 root/ADB 完整内核日志权限。
+    write /proc/sys/kernel/dmesg_restrict 1
+    # 自动加载原厂 64 位 exFAT 文件系统模块，确保外置 exFAT MicroSD 卡与 U 盘即插即用。
+    insmod /vendor/lib/modules/texfat.ko
     chown system system /sys/class/power_supply/battery/charger_control
     chmod 0660 /sys/class/power_supply/battery/charger_control
     chown root system /sys/class/htc_fan/max31760/power_control
@@ -20,6 +26,7 @@ on boot
 
 # 即使原厂后处理脚本未完成也能释放休眠限制。完成后再收敛后台核组。
 on property:sys.boot_completed=1
+    setprop vendor.powerhal.init 1
     write /sys/module/lpm_levels/parameters/sleep_disabled 0
     write /dev/cpuset/background/cpus 0-3
     write /dev/cpuset/system-background/cpus 0-3

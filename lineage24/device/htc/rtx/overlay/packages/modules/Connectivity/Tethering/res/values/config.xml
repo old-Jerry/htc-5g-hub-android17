@@ -1,11 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- 硬件卸载默认由系统开启，BPF 与硬件接口分别管理。 -->
-    <bool name="config_tether_enable_bpf_offload">true</bool>
+    <!-- 4.14 内核关闭 5.4+ 专属 eBPF 热点卸载，交由高通 64 位 ipacm (tetheroffload@1.0) + iptables 协同转发 -->
+    <bool name="config_tether_enable_bpf_offload">false</bool>
     <bool name="config_tether_upstream_automatic">true</bool>
     <integer name="config_tether_offload_poll_interval">5000</integer>
     <string-array name="config_tether_wifi_regexs" translatable="false">
         <item>wlan[0-9]+</item>
+        <item>softap[0-9]+</item>
         <item>ap[0-9]+</item>
+        <item>ap_br_wlan[0-9]+</item>
+        <item>ap_br_softap[0-9]+</item>
     </string-array>
     <string-array name="config_tether_wigig_regexs" translatable="false"/>
 </resources>

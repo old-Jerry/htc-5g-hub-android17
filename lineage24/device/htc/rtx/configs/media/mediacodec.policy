@@ -1,4 +1,23 @@
-# 额外的原厂调用仅保留 arm64 存在的系统调用。
+# 补齐上游 32 位默认 mediacodec.policy 缺失的 64 位 aarch64 基础系统调用及高通硬解附加调用。
+mmap: 1
+fstat: 1
+newfstatat: 1
+fstatfs: 1
+getuid: 1
+geteuid: 1
+getgid: 1
+getegid: 1
+getgroups: 1
+getpid: 1
+gettid: 1
+getrlimit: 1
+fcntl: 1
+socket: 1
+connect: 1
+setsockopt: 1
+getsockopt: 1
+sendmsg: 1
+recvmsg: 1
 pselect6: 1
 eventfd2: 1
 sendto: 1

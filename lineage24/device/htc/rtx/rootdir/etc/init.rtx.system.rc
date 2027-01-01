@@ -1,0 +1,3 @@
+# 在系统 early-init 阶段同步引导器传入的硬件修订号，确保原厂 64 位音频 HAL 选择 _xb (QUAT_MI2S_RX / TAS2557) 外放通路。
+on early-init
+    setprop ro.devicerev ${ro.boot.devicerev}

@@ -1,0 +1,30 @@
+diff --git a/core/java/android/os/FileUtils.java b/core/java/android/os/FileUtils.java
+index e02e14764..f2aa9755d 100644
+--- a/core/java/android/os/FileUtils.java
++++ b/core/java/android/os/FileUtils.java
+@@ -477,9 +477,23 @@ public final class FileUtils {
+                         throw e;
+                     }
+                 } else if (S_ISFIFO(st_in.st_mode) || S_ISFIFO(st_out.st_mode)) {
+-                    return copyInternalSplice(in, out, count, signal, executor, listener);
++                    try {
++                        return copyInternalSplice(in, out, count, signal, executor, listener);
++                    } catch (ErrnoException e) {
++                        if (e.errno == EINVAL || e.errno == ENOSYS || e.errno == EIO) {
++                            return copyInternalUserspace(in, out, count, signal, executor, listener);
++                        }
++                        throw e;
++                    }
+                 } else if (S_ISSOCK(st_in.st_mode) || S_ISSOCK(st_out.st_mode)) {
+-                    return copyInternalSpliceSocket(in, out, count, signal, executor, listener);
++                    try {
++                        return copyInternalSpliceSocket(in, out, count, signal, executor, listener);
++                    } catch (ErrnoException e) {
++                        if (e.errno == EINVAL || e.errno == ENOSYS || e.errno == EIO) {
++                            return copyInternalUserspace(in, out, count, signal, executor, listener);
++                        }
++                        throw e;
++                    }
+                 }
+             } catch (ErrnoException e) {
+                 throw e.rethrowAsIOException();

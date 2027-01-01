@@ -6,6 +6,28 @@ cc_binary {
     cflags: ["-Wall", "-Wextra", "-Werror"],
 }
 
+// 为必须保留的 API 28 闭源二进制补齐已从新版 libcutils/libutils/libui 移除的旧符号。
+cc_library_shared {
+    name: "libshim_rtx_v28",
+    vendor: true,
+    compile_multilib: "64",
+    srcs: [
+        "shims/cutils_shim.cpp",
+        "shims/utils_ui_shim.cpp",
+    ],
+    shared_libs: [
+        "liblog",
+        "libprocessgroup",
+        "libui",
+        "libutils",
+    ],
+    cflags: [
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+    ],
+}
+
 sh_binary {
     name: "rtx-hub",
     src: "hub/rtx-hub.sh",
@@ -22,10 +44,44 @@ cc_binary {
     init_rc: ["configs/media/omx64.rc"],
     shared_libs: [
         "libbinder", "libutils", "liblog", "libbase", "libavservices_minijail",
-        "libcutils", "libhidlbase", "libstagefright_omx", "libstagefright_xmlparser",
+        "libcutils", "libdl", "libhidlbase", "libstagefright_omx", "libstagefright_xmlparser",
         "android.hardware.media.omx@1.0", "android.hidl.memory@1.0",
     ],
     required: ["mediacodec.policy"],
+}
+
+// 兼容原厂 64 位 hwcomposer.msmnile.so (libbinder_v28.so) 的显示合成器服务。
+cc_binary {
+    name: "rtx.graphics.composer@2.2-service",
+    overrides: ["android.hardware.graphics.composer@2.2-service"],
+    vendor: true,
+    compile_multilib: "64",
+    relative_install_path: "hw",
+    cflags: [
+        "-Wall",
+        "-Werror",
+    ],
+    srcs: ["display/service.cpp"],
+    init_rc: ["display/rtx.graphics.composer@2.2-service.rc"],
+    header_libs: ["android.hardware.graphics.composer@2.2-passthrough"],
+    shared_libs: [
+        "android.hardware.graphics.composer@2.1",
+        "android.hardware.graphics.composer@2.2",
+        "android.hardware.graphics.composer@2.1-resources",
+        "android.hardware.graphics.composer@2.2-resources",
+        "libbase",
+        "libbinder",
+        "libcutils",
+        "libdl",
+        "libfmq",
+        "libhardware",
+        "libhidlbase",
+        "libhwc2on1adapter",
+        "libhwc2onfbadapter",
+        "liblog",
+        "libsync",
+        "libutils",
+    ],
 }
 
 // 单卡 64 位 Radio 1.4 与 RadioConfig 1.1 桥，保留原厂 qcrild 的 1.0-1.2 与 Config 1.0 入口。

@@ -1,0 +1,14 @@
+diff --git a/Android.bp b/Android.bp
+new file mode 100644
+index 0000000..fe51fc1
+--- /dev/null
++++ b/Android.bp
+@@ -0,0 +1,8 @@
++// 暴露 LineageOS 预置的 patchelf-0_18 供 vendor 构建期 genrule 隔离旧版 VNDK 依赖。
++cc_prebuilt_binary {
++    name: "patchelf-0_18_host",
++    host_supported: true,
++    device_supported: false,
++    srcs: ["linux-x86/bin/patchelf-0_18"],
++    check_elf_files: false,
++}

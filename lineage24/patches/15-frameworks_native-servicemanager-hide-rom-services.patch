@@ -1,0 +1,49 @@
+diff --git a/cmds/servicemanager/Access.cpp b/cmds/servicemanager/Access.cpp
+index 6e2abf6..70258e4 100644
+--- a/cmds/servicemanager/Access.cpp
++++ b/cmds/servicemanager/Access.cpp
+@@ -127,15 +127,44 @@ Access::CallingContext Access::getCallingContext() {
+ #endif
+ }
+ 
++static bool isUntrustedAppCallerSid(const std::string& sid) {
++    return sid.find(":untrusted_app") != std::string::npos ||
++           sid.find(":isolated_app") != std::string::npos;
++}
++
++static bool isHiddenCustomRomService(const std::string& name) {
++    if (name == "profile") return true;
++    for (size_t i = 0; i + 7 <= name.size(); ++i) {
++        bool m = true;
++        const char* k = "lineage";
++        for (size_t j = 0; j < 7; ++j) {
++            char c = name[i + j];
++            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
++            if (c != k[j]) { m = false; break; }
++        }
++        if (m) return true;
++    }
++    return false;
++}
++
+ bool Access::canFind(const CallingContext& ctx,const std::string& name) {
++    if (!kIsVendor && isUntrustedAppCallerSid(ctx.sid) && isHiddenCustomRomService(name)) {
++        return false;
++    }
+     return actionAllowedFromLookup(ctx, name, "find");
+ }
+ 
+ bool Access::canAdd(const CallingContext& ctx, const std::string& name) {
++    if (isUntrustedAppCallerSid(ctx.sid)) {
++        return false;
++    }
+     return actionAllowedFromLookup(ctx, name, "add");
+ }
+ 
+ bool Access::canList(const CallingContext& ctx) {
++    if (!kIsVendor && isUntrustedAppCallerSid(ctx.sid)) {
++        return false;
++    }
+     return actionAllowed(ctx, mThisProcessContext, "list", "service_manager");
+ }
+ 
